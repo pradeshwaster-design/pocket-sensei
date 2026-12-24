@@ -1,10 +1,23 @@
 // =====================================================
-// Pocket Sensei
+// Pocket Sensei - Phase 1 firmware
 // ESP32-C3 desk companion
 //
 // Hardware:
-//   OLED  : 0.96" SSD1306 128x64 I2C  SDA=GPIO5  SCL=GPIO6
+//   OLED  : 0.96" SSD1306 128x64 I2C  SDA=GPIO5  SCL=GPIO6 (400 kHz)
 //   Touch : TTP223 (momentary, active HIGH, A/B open) -> GPIO4
+//
+// Phase 1 features:
+//   - FaceEngine with 33 vector expressions + blink-hide transitions
+//   - Idle life: autoblinks, saccades, micro-bob, weighted mood picks,
+//     circadian rhythm (sleepy nights, lively mornings, calm evenings)
+//   - Touch gestures: single / double / triple / rapid taps / petting /
+//     0.7 s long press (cute loop) / 3 s hold (sleep)
+//   - Mood + bond + touch counter persisted in NVS with offline decay
+//   - Night mode (dim moon+stars+clock screen after 20 s idle, 22:00-06:00)
+//   - Special-date overlays (Christmas, New Year, Friday, Monday)
+//   - Weather reaction + corner weather icon/temp for 6 s
+//   - Anti-burn-in drift, 400 kHz I2C, 25 fps face
+//   - Serial test CLI (type 'help')
 // =====================================================
 
 #include <Arduino.h>
@@ -14,12 +27,16 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
 #include <time.h>
+#include <math.h>
+#include <string.h>
 
 #include "secrets.h"
+#include "face.h"
 
 // =====================================
-// PIN CONFIGURATION
+// PINS / LOCATION
 // =====================================
 #define OLED_SDA  5
 #define OLED_SCL  6
@@ -28,97 +45,478 @@
 const float LATITUDE  = 9.9252;
 const float LONGITUDE = 78.1198;
 
-// =====================================
-// OLED (0.96" SSD1306 128x64)
-// =====================================
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(
-  U8G2_R0,
-  U8X8_PIN_NONE,
-  OLED_SCL,
-  OLED_SDA
+  U8G2_R0, U8X8_PIN_NONE, OLED_SCL, OLED_SDA
 );
 
 // =====================================
-// SCREEN MODE
+// TUNABLES
 // =====================================
-enum ScreenMode {
-  EMOJI_MODE,
-  INFO_MODE
-};
-
-ScreenMode screenMode = EMOJI_MODE;
-
-// =====================================
-// PET FACE
-// =====================================
-enum Face {
-  SMILE,
-  LOOK_LEFT,
-  LOOK_RIGHT,
-  BLINK,
-  CUTE,
-  ANGRY
-};
-
-Face face = SMILE;
-
-bool sleeping = false;
-bool touchWasPressed = false;
-bool longPressHandled = false;
-
-unsigned long touchStartTime = 0;
-unsigned long lastActivity = 0;
-unsigned long lastFrame = 0;
-unsigned long lastAnimation = 0;
-unsigned long lastWeatherUpdate = 0;
-unsigned long longPressStart = 0;
-unsigned long expressionUntil = 0;
-
-const unsigned long LONG_PRESS_TIME = 700;
-const unsigned long SLEEP_TIME = 120000;
-const unsigned long WEATHER_INTERVAL = 900000;
+const unsigned long FRAME_MS_FACE      = 40;     // 25 fps
+const unsigned long FRAME_MS_INFO      = 250;
+const unsigned long FRAME_MS_NIGHT     = 150;
+const unsigned long LONG_PRESS_MS      = 700;
+const unsigned long HOLD_SLEEP_MS      = 3000;
+const unsigned long SLEEP_TIME         = 120000; // 2 min inactivity -> OLED off
+const unsigned long NIGHT_IDLE_MS      = 20000;  // 20 s idle at night -> night screen
+const unsigned long WEATHER_INTERVAL   = 900000; // 15 min
 const unsigned long WIFI_RETRY_INTERVAL = 30000;
+const unsigned long TAP_GAP_MS         = 380;    // silence before resolving taps
+const unsigned long CUTE_LOOP_MS       = 20000;
+const unsigned long CUTE_STEP_MS       = 1100;
+const unsigned long WEATHER_REACTION_MS = 6000;
+const unsigned long BLINK_CLOSE_MS     = 70;
+const unsigned long BLINK_OPEN_MS      = 130;
+const unsigned long MOOD_DECAY_MS      = 300000; // 5 min
+const int BRIGHT_NORMAL = 180;
+const int BRIGHT_NIGHT  = 90;
 
+// =====================================
+// STATE
+// =====================================
+enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1 };
+
+ScreenMode screenMode = SCREEN_FACE;
+bool sleeping = false;
+bool nightScreen = false;
+bool nightForced = false;
+
+// touch gestures
+bool touchDown = false;
+unsigned long touchDownAt = 0;
+bool gestureConsumed = false;
+bool longPressFired = false;
+int tapCount = 0;
+unsigned long firstTapAt = 0, lastTapAt = 0, tapResolveAt = 0;
+bool tapPending = false;
+
+// animation
+Expression pose = EXPR_SMILE;
+Expression pendingPose = EXPR_SMILE;
+bool hasPending = false;
+int blinkPhase = 0;            // 0 open, 1 closing, 2 opening
+unsigned long blinkT0 = 0;
+unsigned long nextBlinkAt = 0;
+bool doubleBlinkArmed = false;
+float gazeX = 0, gazeY = 0;
+float gazeTX = 0, gazeTY = 0;
+unsigned long nextSaccadeAt = 0;
+unsigned long nextIdleAt = 0;
+bool holdForever = false;
+unsigned long holdUntil = 0;
+unsigned long cuteUntil = 0, cuteStart = 0, cuteStepAt = 0;
+int cuteIdx = 0;
+unsigned long reactionUntil = 0;
+unsigned long weatherOverlayUntil = 0;
+
+const Expression kCuteSeq[8] = {
+  EXPR_CUTE, EXPR_WINK, EXPR_LOVE, EXPR_HAPPY,
+  EXPR_CUTE, EXPR_MISCHIEF, EXPR_EXCITED, EXPR_LOVE
+};
+
+// mood / bond (NVS)
+int mood = 70;
+int bond = 5;
+uint32_t touches = 0;
+uint32_t lastSeenEpoch = 0;
+bool stateDirty = false;
+unsigned long lastStateSave = 0;
+unsigned long lastMoodDecay = 0;
+bool offlineDecayDone = false;
+Preferences prefs;
+
+// events
+EventType autoEvent = EVT_NONE;
+bool hasForcedEvent = false;
+EventType forcedEvent = EVT_NONE;
+
+// weather
+WeatherIcon weatherIcon = WI_NONE;      // currently shown (real or demo)
+WeatherIcon realWeatherIcon = WI_NONE;  // last icon from a real weather fetch
+bool weatherAvailable = false;
 float temperature = 0;
 int weatherCode = -1;
-bool weatherAvailable = false;
-
-int animationStep = 0;
-
-// =====================================
-// WIFI STATE
-// =====================================
 bool wifiWasConnected = false;
 unsigned long lastWiFiAttempt = 0;
+unsigned long lastWeatherUpdate = 0;
 
-void startWiFi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  lastWiFiAttempt = millis();
+// time cache
+bool timeValid = false;
+int curHour = -1, curWday = -1, curMon = -1, curMday = -1;
+String clockStr = "--:--";
+String dateStr = "--/--/----";
+unsigned long lastTimeRefresh = 0;
+
+// housekeeping
+unsigned long lastActivity = 0;
+unsigned long lastFrame = 0;
+
+// forward declarations
+void saveState(bool force = false);
+void showExpression(Expression e, const char* source);
+void startReaction(Expression e, unsigned long ms);
+void exitNightScreen();
+void enterSleep(const char* reason);
+void wakeUp();
+
+// =====================================
+// SMALL HELPERS
+// =====================================
+static inline int clampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+void addMood(int d) {
+  int m = clampInt(mood + d, 0, 100);
+  if (m != mood) { mood = m; stateDirty = true; }
+}
+void addBond(int d) {
+  int b = clampInt(bond + d, 0, 100);
+  if (b != bond) { bond = b; stateDirty = true; }
+}
+
+// =====================================
+// PERSISTENCE (NVS)
+// =====================================
+void saveState(bool force) {
+  if (!force && !stateDirty) return;
+  time_t ep = time(nullptr);
+  if (ep > 1700000000) lastSeenEpoch = (uint32_t)ep;
+  prefs.putInt("mood", mood);
+  prefs.putInt("bond", bond);
+  prefs.putUInt("touches", touches);
+  prefs.putUInt("lastSeen", lastSeenEpoch);
+  stateDirty = false;
+  lastStateSave = millis();
+}
+
+void loadState() {
+  prefs.begin("pocket-sensei", false);
+  mood = prefs.getInt("mood", 70);
+  bond = prefs.getInt("bond", 5);
+  touches = prefs.getUInt("touches", 0);
+  lastSeenEpoch = prefs.getUInt("lastSeen", 0);
+  mood = clampInt(mood, 0, 100);
+  bond = clampInt(bond, 0, 100);
+  Serial.printf("State loaded: mood=%d bond=%d touches=%u lastSeen=%u\n",
+                mood, bond, touches, lastSeenEpoch);
+}
+
+void applyOfflineDecay() {
+  if (offlineDecayDone) return;
+  time_t ep = time(nullptr);
+  if (ep < 1700000000) return;
+  offlineDecayDone = true;
+  if (lastSeenEpoch > 1700000000 && (uint32_t)ep > lastSeenEpoch) {
+    uint32_t hours = ((uint32_t)ep - lastSeenEpoch) / 3600;
+    if (hours > 0) {
+      uint32_t dec = hours > 40 ? 40 : hours;
+      int before = mood;
+      mood = clampInt(mood - (int)dec, 10, 100);
+      if (mood != before) {
+        stateDirty = true;
+        Serial.printf("Offline decay: %u h away, mood %d -> %d\n", hours, before, mood);
+      }
+    }
+  }
+  lastSeenEpoch = (uint32_t)ep;
+  saveState(true);
+}
+
+// =====================================
+// TIME / EVENTS
+// =====================================
+const char* eventName(EventType e) {
+  switch (e) {
+    case EVT_CHRISTMAS: return "Christmas";
+    case EVT_NEWYEAR:   return "NewYear";
+    case EVT_FRIDAY:    return "Friday";
+    case EVT_MONDAY:    return "Monday";
+    default:            return "none";
+  }
+}
+
+EventType computeAutoEvent() {
+  if (curMon == 11 && curMday == 25) return EVT_CHRISTMAS;
+  if (curMon == 0 && curMday == 1) return EVT_NEWYEAR;
+  if (curWday == 5) return EVT_FRIDAY;
+  if (curWday == 1) return EVT_MONDAY;
+  return EVT_NONE;
+}
+
+EventType effectiveEvent() { return hasForcedEvent ? forcedEvent : autoEvent; }
+
+bool isNightHour() { return timeValid && (curHour >= 22 || curHour < 6); }
+
+void refreshTimeCache() {
+  struct tm t;
+  if (!getLocalTime(&t, 5)) return;
+  if (!timeValid) {
+    timeValid = true;
+    Serial.printf("NTP synced: %02d-%02d-%04d %02d:%02d\n",
+                  t.tm_mday, t.tm_mon + 1, t.tm_year + 1900, t.tm_hour, t.tm_min);
+    applyOfflineDecay();
+  }
+  curHour = t.tm_hour;
+  curWday = t.tm_wday;
+  curMon = t.tm_mon;
+  curMday = t.tm_mday;
+
+  int h12 = t.tm_hour % 12;
+  if (h12 == 0) h12 = 12;
+  char buf[20];
+  snprintf(buf, sizeof(buf), "%02d:%02d %s", h12, t.tm_min, t.tm_hour < 12 ? "AM" : "PM");
+  clockStr = buf;
+  snprintf(buf, sizeof(buf), "%02d-%02d-%04d", t.tm_mday, t.tm_mon + 1, t.tm_year + 1900);
+  dateStr = buf;
+
+  EventType prev = autoEvent;
+  autoEvent = computeAutoEvent();
+  if (autoEvent != prev) {
+    Serial.printf("Event: %s\n", eventName(autoEvent));
+  }
+}
+
+// =====================================
+// BLINK / POSE / IDLE ENGINE
+// =====================================
+void beginBlink() {
+  if (blinkPhase != 0) return;
+  blinkPhase = 1;
+  blinkT0 = millis();
+}
+
+void requestPose(Expression e) {
+  pendingPose = e;
+  hasPending = true;
+  if (blinkPhase == 0) beginBlink();
+}
+
+void gazeTargetRandom() {
+  if (random(0, 100) < 42) { gazeTX = 0; gazeTY = 0; return; }  // glance back at you
+  gazeTX = (float)random(-5, 6);
+  gazeTY = (float)random(-3, 4);
+}
+
+void startReaction(Expression e, unsigned long ms) {
+  unsigned long now = millis();
+  holdForever = false;
+  cuteUntil = 0;
+  weatherOverlayUntil = 0;
+  weatherIcon = realWeatherIcon;
+  reactionUntil = now + ms;
+  holdUntil = reactionUntil;
+  requestPose(e);
+  Serial.printf("Reaction: %s (%lu ms)\n", expressionName(e), ms);
+}
+
+void startCuteLoop() {
+  unsigned long now = millis();
+  holdForever = false;
+  holdUntil = 0;
+  reactionUntil = 0;
+  weatherOverlayUntil = 0;
+  weatherIcon = realWeatherIcon;
+  cuteStart = now;
+  cuteUntil = now + CUTE_LOOP_MS;
+  cuteIdx = 0;
+  cuteStepAt = now;
+  requestPose(kCuteSeq[0]);
+}
+
+Expression pickIdlePose(unsigned long now) {
+  (void)now;
+  int hour = timeValid ? curHour : 12;
+  bool night   = (hour >= 22 || hour < 6);
+  bool morning = (hour >= 6 && hour < 11);
+  bool evening = (hour >= 17 && hour < 22);
+  int m = mood;
+
+  static const Expression nightPool[]   = { EXPR_SLEEPY, EXPR_SLEEPY, EXPR_ZEN, EXPR_BORED, EXPR_THINKING, EXPR_SMILE, EXPR_ASLEEP };
+  static const Expression morningPool[] = { EXPR_EXCITED, EXPR_HAPPY, EXPR_LAUGH, EXPR_SMILE, EXPR_CURIOUS, EXPR_WINK };
+  static const Expression eveningPool[] = { EXPR_ZEN, EXPR_SMILE, EXPR_PROUD, EXPR_THINKING, EXPR_BORED, EXPR_HAPPY };
+  static const Expression lowPool[]     = { EXPR_SAD, EXPR_BORED, EXPR_SLEEPY, EXPR_NEUTRAL, EXPR_THINKING, EXPR_ZEN };
+  static const Expression midPool[]     = { EXPR_SMILE, EXPR_SMILE, EXPR_NEUTRAL, EXPR_CURIOUS, EXPR_THINKING, EXPR_HAPPY, EXPR_WINK, EXPR_BORED, EXPR_CUTE, EXPR_SUSPICIOUS };
+  static const Expression highPool[]    = { EXPR_SMILE, EXPR_HAPPY, EXPR_HAPPY, EXPR_CUTE, EXPR_EXCITED, EXPR_WINK, EXPR_LOVE, EXPR_PROUD, EXPR_MISCHIEF, EXPR_CURIOUS, EXPR_LAUGH };
+
+  if (night && random(0, 100) < 55)
+    return nightPool[random(0, 7)];
+  if (morning && m >= 55 && random(0, 100) < 40)
+    return morningPool[random(0, 6)];
+  if (evening && random(0, 100) < 30)
+    return eveningPool[random(0, 6)];
+
+  if (m < 35) return lowPool[random(0, 6)];
+  if (m < 65) return midPool[random(0, 10)];
+  return highPool[random(0, 11)];
+}
+
+int currentBlink(unsigned long now) {
+  if (blinkPhase == 1) {
+    int v = (int)((now - blinkT0) * 100UL / BLINK_CLOSE_MS);
+    return v > 100 ? 100 : v;
+  }
+  if (blinkPhase == 2) {
+    int v = 100 - (int)((now - blinkT0) * 100UL / BLINK_OPEN_MS);
+    return v < 0 ? 0 : v;
+  }
+  return 0;
+}
+
+void updateAnimation(unsigned long now) {
+  // --- blink state machine (pose swaps hide behind the closed lids) ---
+  if (blinkPhase == 1) {
+    if (now - blinkT0 >= BLINK_CLOSE_MS) {
+      if (hasPending) { pose = pendingPose; hasPending = false; }
+      blinkPhase = 2;
+      blinkT0 = now;
+    }
+  } else if (blinkPhase == 2) {
+    if (now - blinkT0 >= BLINK_OPEN_MS) {
+      blinkPhase = 0;
+      if (doubleBlinkArmed) { doubleBlinkArmed = false; nextBlinkAt = now + 120; }
+      else nextBlinkAt = now + 2200 + (unsigned long)random(0, 3800);
+      if (hasPending) beginBlink();
+    }
+  } else if (hasPending) {
+    beginBlink();
+  } else if (now >= nextBlinkAt) {
+    beginBlink();
+    if (random(0, 100) < 16) doubleBlinkArmed = true;   // occasional double blink
+  }
+
+  // --- eye saccades ---
+  if (now >= nextSaccadeAt) {
+    gazeTargetRandom();
+    nextSaccadeAt = now + 1200 + (unsigned long)random(0, 2200);
+  }
+  gazeX += (gazeTX - gazeX) * 0.35f;
+  gazeY += (gazeTY - gazeY) * 0.35f;
+
+  // --- cute loop (single cycle, 20 s) ---
+  if (cuteUntil != 0) {
+    if (now >= cuteUntil) {
+      cuteUntil = 0;
+      Serial.println("Cute loop finished");
+    } else if (now - cuteStepAt >= CUTE_STEP_MS) {
+      cuteStepAt = now;
+      cuteIdx = (cuteIdx + 1) % 8;
+      requestPose(kCuteSeq[cuteIdx]);
+    }
+  }
+
+  // --- autonomous idle poses ---
+  bool held = holdForever || now < holdUntil || cuteUntil != 0;
+  if (!held && now >= nextIdleAt) {
+    nextIdleAt = now + 2500 + (unsigned long)random(0, 3500);
+    Expression next = pickIdlePose(now);
+    if (next != pose || hasPending) requestPose(next);
+  }
+}
+
+// =====================================
+// NIGHT MODE / SLEEP
+// =====================================
+void enterNightScreen(bool forced) {
+  unsigned long now = millis();
+  if (sleeping) { sleeping = false; oled.setPowerSave(0); }
+  nightScreen = true;
+  if (forced) nightForced = true;
+  oled.setContrast(BRIGHT_NIGHT);
+  lastActivity = now;
+  Serial.printf("Night mode on (%s)\n", forced ? "forced" : "idle at night");
+}
+
+void exitNightScreen() {
+  if (!nightScreen && !nightForced) return;
+  nightScreen = false;
+  nightForced = false;
+  if (!sleeping) oled.setContrast(BRIGHT_NORMAL);
+  Serial.println("Night mode off");
+}
+
+void enterSleep(const char* reason) {
+  if (sleeping) return;
+  sleeping = true;
+  saveState(true);
+  cuteUntil = 0;
+  reactionUntil = 0;
+  holdUntil = 0;
+  nightScreen = false;
+  nightForced = false;
+  blinkPhase = 0;
+  oled.setContrast(BRIGHT_NORMAL);
+  oled.setPowerSave(1);
+  Serial.printf("Sleeping (%s)\n", reason);
+}
+
+void wakeUp() {
+  if (!sleeping) return;
+  unsigned long now = millis();
+  sleeping = false;
+  oled.setPowerSave(0);
+  oled.setContrast(BRIGHT_NORMAL);
+  nightScreen = false;
+  nightForced = false;
+  // stretch awake: WAKING pose for a moment, then back to idle
+  holdForever = false;
+  cuteUntil = 0;
+  blinkPhase = 0;
+  hasPending = false;
+  pose = EXPR_WAKING;
+  pendingPose = EXPR_WAKING;
+  reactionUntil = now + 1600;
+  holdUntil = reactionUntil;
+  nextBlinkAt = now + 1800;
+  lastActivity = now;
 }
 
 // =====================================
 // WEATHER
 // =====================================
 const char* getWeatherText() {
-  if (weatherCode == 0) return "Clear";
-  if (weatherCode >= 1 && weatherCode <= 3) return "Cloudy";
-  if (weatherCode >= 45 && weatherCode <= 48) return "Fog";
-  if (weatherCode >= 51 && weatherCode <= 67) return "Rain";
-  if (weatherCode >= 71 && weatherCode <= 77) return "Snow";
-  if (weatherCode >= 80 && weatherCode <= 82) return "Showers";
-  if (weatherCode >= 95) return "Storm";
-
+  int c = weatherCode;
+  if (c < 0) return "Weather";
+  if (c == 0) return "Clear";
+  if (c >= 1 && c <= 3) return "Cloudy";
+  if (c >= 45 && c <= 48) return "Fog";
+  if (c >= 51 && c <= 67) return "Rain";
+  if (c >= 71 && c <= 77) return "Snow";
+  if (c >= 80 && c <= 82) return "Showers";
+  if (c >= 95) return "Storm";
   return "Weather";
 }
 
-void updateWeather() {
-  if (WiFi.status() != WL_CONNECTED) return;
+WeatherIcon weatherIconFromCode(int c) {
+  if (c < 0) return WI_NONE;
+  if (c == 0) return WI_CLEAR;
+  if (c >= 1 && c <= 3) return WI_CLOUDY;
+  if (c >= 45 && c <= 48) return WI_FOG;
+  if (c >= 51 && c <= 67) return WI_RAIN;
+  if (c >= 71 && c <= 77) return WI_SNOW;
+  if (c >= 80 && c <= 82) return WI_RAIN;
+  if (c >= 95) return WI_STORM;
+  return WI_CLOUDY;
+}
+
+Expression weatherReactionExpr(WeatherIcon wi) {
+  switch (wi) {
+    case WI_CLEAR:  return EXPR_HAPPY;
+    case WI_CLOUDY: return EXPR_ZEN;
+    case WI_RAIN:   return EXPR_SAD;
+    case WI_SNOW:   return EXPR_COLD;
+    case WI_STORM:  return EXPR_SCARED;
+    case WI_FOG:    return EXPR_CONFUSED;
+    default:        return EXPR_NEUTRAL;
+  }
+}
+
+bool updateWeather(bool triggerReaction) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("Weather: no WiFi connection");
+    return false;
+  }
 
   WiFiClientSecure client;
   client.setInsecure();
-
   HTTPClient https;
 
   String url =
@@ -127,367 +525,551 @@ void updateWeather() {
     "&longitude=" + String(LONGITUDE, 4) +
     "&current=temperature_2m,weather_code";
 
+  bool ok = false;
   if (https.begin(client, url)) {
     https.setTimeout(8000);
-
-    int responseCode = https.GET();
-
-    if (responseCode == HTTP_CODE_OK) {
-      // getString() decodes the chunked transfer encoding used by the API;
-      // passing the raw stream to ArduinoJson fails with InvalidInput
+    int code = https.GET();
+    if (code == HTTP_CODE_OK) {
+      // getString() decodes chunked transfer encoding used by the API
       String payload = https.getString();
-
       JsonDocument doc;
-
-      DeserializationError error =
-        deserializeJson(doc, payload);
-
+      DeserializationError error = deserializeJson(doc, payload);
       if (!error &&
           !doc["current"]["temperature_2m"].isNull() &&
           !doc["current"]["weather_code"].isNull()) {
-        temperature =
-          doc["current"]["temperature_2m"].as<float>();
-
-        weatherCode =
-          doc["current"]["weather_code"].as<int>();
-
+        temperature = doc["current"]["temperature_2m"].as<float>();
+        weatherCode = doc["current"]["weather_code"].as<int>();
         weatherAvailable = true;
-
+        realWeatherIcon = weatherIconFromCode(weatherCode);
+        weatherIcon = realWeatherIcon;
+        ok = true;
         Serial.printf("Weather updated: %.1f C, code %d (%s)\n",
                       temperature, weatherCode, getWeatherText());
+        if (triggerReaction) {
+          unsigned long now = millis();
+          Expression e = weatherReactionExpr(weatherIcon);
+          startReaction(e, WEATHER_REACTION_MS);
+          weatherOverlayUntil = now + WEATHER_REACTION_MS;
+          // glance toward the weather icon in the top-right corner
+          gazeTX = 4; gazeTY = -2;
+          nextSaccadeAt = now + WEATHER_REACTION_MS;
+          Serial.printf("Weather reaction: %s + %s icon, %.0f C\n",
+                        expressionName(e), getWeatherText(), temperature);
+        }
       } else {
         Serial.printf("Weather parse error: %s\n", error.c_str());
       }
     } else {
-      Serial.printf("Weather request failed: HTTP %d\n", responseCode);
+      Serial.printf("Weather request failed: HTTP %d\n", code);
     }
-
     https.end();
   }
-}
-
-// =====================================
-// TIME
-// =====================================
-String getClock() {
-  struct tm t;
-
-  if (!getLocalTime(&t, 10)) return "--:--";
-
-  char buffer[12];
-
-  strftime(buffer, sizeof(buffer), "%I:%M %p", &t);
-
-  return String(buffer);
-}
-
-String getDate() {
-  struct tm t;
-
-  if (!getLocalTime(&t, 10)) return "--/--/----";
-
-  char buffer[16];
-
-  strftime(buffer, sizeof(buffer), "%d-%m-%Y", &t);
-
-  return String(buffer);
-}
-
-// =====================================
-// DRAW EYES
-// =====================================
-void drawFace() {
-  int leftX = 42;
-  int rightX = 86;
-  int eyeY = 27;
-
-  int lookOffset = 0;
-
-  if (face == LOOK_LEFT) lookOffset = -5;
-  if (face == LOOK_RIGHT) lookOffset = 5;
-
-  // Blink
-  if (face == BLINK) {
-    oled.drawLine(leftX - 12, eyeY, leftX + 12, eyeY);
-    oled.drawLine(rightX - 12, eyeY, rightX + 12, eyeY);
-  }
-
-  // Normal smile
-  else if (face == SMILE ||
-           face == LOOK_LEFT ||
-           face == LOOK_RIGHT) {
-
-    oled.drawRBox(leftX - 10, eyeY - 12, 20, 25, 8);
-    oled.drawRBox(rightX - 10, eyeY - 12, 20, 25, 8);
-
-    // Eye highlights
-    oled.setDrawColor(0);
-    oled.drawDisc(leftX + lookOffset - 3, eyeY - 5, 3);
-    oled.drawDisc(rightX + lookOffset - 3, eyeY - 5, 3);
-    oled.setDrawColor(1);
-  }
-
-  // Cute expression
-  else if (face == CUTE) {
-    oled.drawDisc(leftX, eyeY, 11);
-    oled.drawDisc(rightX, eyeY, 11);
-
-    oled.setDrawColor(0);
-    oled.drawDisc(leftX - 3, eyeY - 4, 3);
-    oled.drawDisc(rightX - 3, eyeY - 4, 3);
-    oled.setDrawColor(1);
-
-    // Cute cheeks
-    oled.drawDisc(22, 43, 3);
-    oled.drawDisc(106, 43, 3);
-  }
-
-  // Angry expression
-  else if (face == ANGRY) {
-    oled.drawLine(leftX - 12, 12, leftX + 10, 20);
-    oled.drawLine(rightX - 10, 20, rightX + 12, 12);
-
-    oled.drawDisc(leftX, eyeY + 3, 9);
-    oled.drawDisc(rightX, eyeY + 3, 9);
-  }
-
-  // Mouth
-  if (face == ANGRY) {
-    oled.drawLine(56, 53, 64, 48);
-    oled.drawLine(64, 48, 72, 53);
-  } else {
-    oled.drawLine(56, 46, 64, 52);
-    oled.drawLine(64, 52, 72, 46);
-  }
-}
-
-// =====================================
-// EMOJI ANIMATION
-// =====================================
-void updateAnimation() {
-  unsigned long now = millis();
-
-  if (now - lastAnimation < 1100) return;
-
-  lastAnimation = now;
-
-  animationStep++;
-
-  // Long press expression loop
-  if (expressionUntil != 0 && now < expressionUntil) {
-    switch (animationStep % 8) {
-      case 0:
-      case 1:
-        face = CUTE;
-        break;
-
-      case 2:
-        face = LOOK_LEFT;
-        break;
-
-      case 3:
-        face = CUTE;
-        break;
-
-      case 4:
-        face = ANGRY;
-        break;
-
-      case 5:
-        face = LOOK_RIGHT;
-        break;
-
-      case 6:
-      case 7:
-        face = CUTE;
-        break;
-    }
-    return;
-  }
-
-  // Normal automatic expressions
-  expressionUntil = 0;
-
-  switch (animationStep % 8) {
-    case 0:
-    case 1:
-    case 2:
-      face = SMILE;
-      break;
-
-    case 3:
-      face = LOOK_LEFT;
-      break;
-
-    case 4:
-      face = SMILE;
-      break;
-
-    case 5:
-      face = LOOK_RIGHT;
-      break;
-
-    case 6:
-      face = BLINK;
-      break;
-
-    case 7:
-      face = SMILE;
-      break;
-  }
-}
-
-// =====================================
-// INFORMATION SCREEN
-// =====================================
-void drawInfoScreen() {
-  oled.clearBuffer();
-
-  oled.setFont(u8g2_font_5x8_tf);
-
-  if (WiFi.status() == WL_CONNECTED) {
-    oled.drawStr(2, 8, "WiFi OK");
-  } else {
-    oled.drawStr(2, 8, "WiFi OFF");
-  }
-
-  String clockText = getClock();
-
-  // Large clock
-  oled.setFont(u8g2_font_10x20_tf);
-
-  int clockWidth = oled.getStrWidth(clockText.c_str());
-
-  oled.drawStr(
-    (128 - clockWidth) / 2,
-    34,
-    clockText.c_str()
-  );
-
-  // Date
-  oled.setFont(u8g2_font_5x8_tf);
-
-  String dateText = getDate();
-
-  int dateWidth = oled.getStrWidth(dateText.c_str());
-
-  oled.drawStr(
-    (128 - dateWidth) / 2,
-    45,
-    dateText.c_str()
-  );
-
-  oled.drawHLine(0, 49, 128);
-
-  // Weather
-  if (weatherAvailable) {
-    String weatherText =
-      String(temperature, 1) + "C " + getWeatherText();
-
-    oled.drawStr(2, 62, weatherText.c_str());
-  } else {
-    oled.drawStr(2, 62, "Weather unavailable");
-  }
-
-  oled.sendBuffer();
+  return ok;
 }
 
 // =====================================
 // SCREEN DRAWING
 // =====================================
-void drawScreen() {
-  if (screenMode == INFO_MODE) {
-    drawInfoScreen();
-    return;
-  }
-
+void drawInfoScreen() {
   oled.clearBuffer();
-  drawFace();
+
+  oled.setFont(u8g2_font_5x8_tf);
+  if (WiFi.status() == WL_CONNECTED) oled.drawStr(2, 8, "WiFi OK");
+  else oled.drawStr(2, 8, "WiFi OFF");
+
+  // mood / bond badge (top right)
+  char mb[16];
+  snprintf(mb, sizeof(mb), "M%d B%d", mood, bond);
+  oled.setFont(u8g2_font_4x6_tf);
+  int mw = oled.getStrWidth(mb);
+  oled.drawStr(126 - mw, 8, mb);
+
+  // large clock
+  oled.setFont(u8g2_font_10x20_tf);
+  int cw = oled.getStrWidth(clockStr.c_str());
+  oled.drawStr((128 - cw) / 2, 34, clockStr.c_str());
+
+  // date
+  oled.setFont(u8g2_font_5x8_tf);
+  int dw = oled.getStrWidth(dateStr.c_str());
+  oled.drawStr((128 - dw) / 2, 45, dateStr.c_str());
+
+  oled.drawHLine(0, 49, 128);
+
+  // weather
+  oled.setFont(u8g2_font_5x8_tf);
+  if (weatherAvailable) {
+    String wt = String(temperature, 1) + "C " + getWeatherText();
+    oled.drawStr(2, 62, wt.c_str());
+  } else {
+    oled.drawStr(2, 62, "Weather unavailable");
+  }
   oled.sendBuffer();
 }
 
+void drawFaceScreen(unsigned long now) {
+  FaceContext ctx;
+  ctx.expr = pose;
+  ctx.gazeX = (int)lroundf(gazeX);
+  ctx.gazeY = (int)lroundf(gazeY);
+  ctx.blink = currentBlink(now);
+
+  // micro-bob (livelier when laughing/excited, slow breathing while sleepy)
+  float bobF = 1.0f * sinf((float)now / 1350.0f);
+  if (pose == EXPR_LAUGH || pose == EXPR_EXCITED) {
+    bobF += 1.5f * fabsf(sinf((float)now / 180.0f));
+  } else if (pose == EXPR_ASLEEP || pose == EXPR_SLEEPY || pose == EXPR_ZEN) {
+    bobF = 0.8f * sinf((float)now / 2600.0f);
+  }
+  ctx.bob = (int)lroundf(bobF);
+
+  // anti-burn-in drift: face slowly wanders by a pixel or two
+  ctx.ox = (int)lroundf(1.6f * sinf((float)now / 17000.0f));
+  ctx.oy = (int)lroundf(1.0f * sinf((float)now / 23000.0f + 1.3f));
+  ctx.now = now;
+
+  ctx.event = effectiveEvent();
+  ctx.weatherIcon = weatherIcon;
+  ctx.temp = temperature;
+  ctx.hasWeather = weatherIcon != WI_NONE && now < weatherOverlayUntil;
+
+  renderFace(ctx);
+}
+
 // =====================================
-// TOUCH CONTROL
+// GESTURES / REACTIONS
 // =====================================
-void handleTouch() {
-  bool pressed = digitalRead(TOUCH_PIN) == HIGH;
+Expression targetExpression() { return hasPending ? pendingPose : pose; }
+
+void showExpression(Expression e, const char* source) {
   unsigned long now = millis();
+  if (sleeping) {
+    sleeping = false;
+    oled.setPowerSave(0);
+    oled.setContrast(BRIGHT_NORMAL);
+    nightScreen = false;
+    nightForced = false;
+  }
+  if (nightScreen || nightForced) {
+    nightScreen = false;
+    nightForced = false;
+    oled.setContrast(BRIGHT_NORMAL);
+  }
+  holdForever = true;
+  holdUntil = 0;
+  cuteUntil = 0;
+  reactionUntil = 0;
+  weatherOverlayUntil = 0;
+  weatherIcon = realWeatherIcon;
+  screenMode = SCREEN_FACE;
+  lastActivity = now;
+  requestPose(e);
+  Serial.printf("Expression: %s (%d/%d) [%s]\n",
+                expressionName(e), (int)e, (int)EXPR_COUNT, source);
+}
 
-  // Touch started
-  if (pressed && !touchWasPressed) {
-    bool wasSleeping = sleeping;
+void nextExpressionStep() {
+  int idx = ((int)targetExpression() + 1) % (int)EXPR_COUNT;
+  showExpression((Expression)idx, "next");
+}
 
-    touchStartTime = now;
-    touchWasPressed = true;
-    // The tap that wakes the display must not also switch screens
-    // or trigger the long-press expression
-    longPressHandled = wasSleeping;
+void resumeAuto() {
+  unsigned long now = millis();
+  if (sleeping) {
+    sleeping = false;
+    oled.setPowerSave(0);
+    oled.setContrast(BRIGHT_NORMAL);
+  }
+  nightScreen = false;
+  nightForced = false;
+  oled.setContrast(BRIGHT_NORMAL);
+  holdForever = false;
+  holdUntil = 0;
+  cuteUntil = 0;
+  reactionUntil = 0;
+  weatherOverlayUntil = 0;
+  weatherIcon = realWeatherIcon;
+  screenMode = SCREEN_FACE;
+  lastActivity = now;
+  nextIdleAt = now + 600;
+  nextSaccadeAt = now + 800;
+  requestPose(EXPR_SMILE);
+  Serial.println("Auto idle mode");
+}
 
+void handleResolvedTaps(unsigned long now) {
+  (void)now;
+  int n = tapCount;
+  unsigned long avgGap = (n > 1) ? (lastTapAt - firstTapAt) / (unsigned long)(n - 1) : 0;
+  Serial.printf("Taps: x%d, avg gap %lu ms\n", n, avgGap);
+
+  if (n == 1) {
+    // single tap: toggle face <-> info (boop on returning to face)
+    holdForever = false;
+    holdUntil = 0;
+    cuteUntil = 0;
+    reactionUntil = 0;
+    if (screenMode == SCREEN_FACE) {
+      screenMode = SCREEN_INFO;
+      Serial.println("Single tap - info screen");
+    } else {
+      screenMode = SCREEN_FACE;
+      requestPose(EXPR_SMILE);
+      Serial.println("Single tap - face (boop)");
+    }
+    addMood(2);
+    touches += 1;
+  } else if (n == 2) {
+    // double tap: affection reaction
+    screenMode = SCREEN_FACE;
+    static const Expression loveSet[] = { EXPR_LOVE, EXPR_LOVE, EXPR_KISS, EXPR_WINK, EXPR_CUTE, EXPR_SHY };
+    startReaction(loveSet[random(0, 6)], 4000);
+    Serial.println("Double tap - love reaction");
+    addMood(5);
+    addBond(2);
+    touches += 2;
+  } else if (n == 3) {
+    // triple tap: next expression (steps through all 33)
+    addMood(2);
+    touches += 3;
+    nextExpressionStep();
+  } else if (n >= 6 && avgGap >= 140) {
+    // gentle petting streak: hearts + purr
+    screenMode = SCREEN_FACE;
+    startReaction(EXPR_LOVE, 5000);
+    Serial.println("Petting - purr (hearts)");
+    addMood(6);
+    addBond(3);
+    touches += (uint32_t)n;
+  } else if (n >= 4 && avgGap < 140) {
+    // rapid mashing: annoyed -> furious
+    screenMode = SCREEN_FACE;
+    bool furious = (n >= 8);
+    startReaction(furious ? EXPR_FURIOUS : EXPR_ANGRY, furious ? 3500 : 2500);
+    Serial.printf("Rapid taps - annoyed (%s)\n", furious ? "furious" : "angry");
+    addMood(-4);
+    touches += (uint32_t)n;
+  } else {
+    // 4-5 gentle pats
+    screenMode = SCREEN_FACE;
+    startReaction(EXPR_CUTE, 3000);
+    Serial.println("Gentle pats - cute");
+    addMood(3);
+    addBond(2);
+    touches += (uint32_t)n;
+  }
+  saveState();
+}
+
+void handleTouch() {
+  unsigned long now = millis();
+  bool pressed = digitalRead(TOUCH_PIN) == HIGH;
+
+  // ---- new press ----
+  if (pressed && !touchDown) {
+    touchDown = true;
+    touchDownAt = now;
+    gestureConsumed = false;
+    longPressFired = false;
     lastActivity = now;
 
     if (sleeping) {
-      sleeping = false;
-      oled.setPowerSave(0);
+      wakeUp();
+      gestureConsumed = true;      // waking tap must not toggle screens / trigger gestures
       Serial.println("Touched - woke from sleep");
+      return;
+    }
+    if (nightScreen) {
+      exitNightScreen();
+      gestureConsumed = true;      // tap only exits night screen
+      Serial.println("Night wake - night screen dismissed");
+      return;
     }
   }
 
-  // Long press
-  if (pressed && touchWasPressed && !longPressHandled) {
-    if (now - touchStartTime >= LONG_PRESS_TIME) {
-      longPressHandled = true;
-
-      screenMode = EMOJI_MODE;
-
-      face = CUTE;
-      animationStep = 0;
-
-      expressionUntil = now + 20000;
-
-      lastActivity = now;
-
-      Serial.println("Long press - cute expression loop");
+  // ---- hold detection ----
+  if (pressed && touchDown && !gestureConsumed) {
+    unsigned long held = now - touchDownAt;
+    if (!longPressFired && held >= LONG_PRESS_MS) {
+      longPressFired = true;
+      tapPending = false;
+      tapCount = 0;
+      screenMode = SCREEN_FACE;
+      startCuteLoop();
+      addMood(4);
+      addBond(1);
+      touches += 1;
+      saveState();
+      Serial.println("Long press - cute expression loop (20 s)");
+    }
+    if (held >= HOLD_SLEEP_MS) {
+      gestureConsumed = true;
+      tapPending = false;
+      tapCount = 0;
+      enterSleep("hold 3s");
+      Serial.println("Hold 3s - forced sleep");
     }
   }
 
-  // Touch released
-  if (!pressed && touchWasPressed) {
-    unsigned long duration = now - touchStartTime;
-
-    if (!longPressHandled && duration < LONG_PRESS_TIME) {
-      // Short touch toggles modes
-      if (screenMode == EMOJI_MODE) {
-        screenMode = INFO_MODE;
-        Serial.println("Short touch - info screen");
-      } else {
-        screenMode = EMOJI_MODE;
-        face = SMILE;
-        Serial.println("Short touch - emoji face");
-      }
-
+  // ---- release ----
+  if (!pressed && touchDown) {
+    touchDown = false;
+    unsigned long duration = now - touchDownAt;
+    if (!gestureConsumed && !longPressFired && duration < LONG_PRESS_MS) {
+      if (tapPending && (now - lastTapAt) > 450) { tapCount = 0; tapPending = false; }
+      if (!tapPending) { tapCount = 0; tapPending = true; }
+      if (tapCount == 0) firstTapAt = now;
+      tapCount++;
+      lastTapAt = now;
+      tapResolveAt = now + TAP_GAP_MS;
       lastActivity = now;
     }
+  }
 
-    touchWasPressed = false;
+  // ---- resolve multi-tap after a short silence ----
+  if (tapPending && now >= tapResolveAt) {
+    tapPending = false;
+    int n = tapCount;
+    tapCount = 0;
+    if (n > 0) handleResolvedTaps(now);
   }
 }
 
 // =====================================
-// WIFI MAINTENANCE
+// SERIAL TEST CLI
 // =====================================
+void printHelp() {
+  Serial.println();
+  Serial.println("Pocket Sensei Phase 1 - serial commands:");
+  Serial.println("  help                        this help");
+  Serial.println("  list                        list all 33 expressions");
+  Serial.println("  show <n|name>               hold one expression (e.g. show 6 / show love)");
+  Serial.println("  next                        next expression in the list");
+  Serial.println("  face | auto                 back to autonomous idle faces");
+  Serial.println("  info                        runtime state (pose, blink, mood, wifi...)");
+  Serial.println("  stats                       mood / bond / touches");
+  Serial.println("  mood <0-100>                set mood");
+  Serial.println("  bond <0-100>                set bond");
+  Serial.println("  weather                     fetch weather now + trigger reaction");
+  Serial.println("  event <christmas|newyear|friday|monday|off|auto>");
+  Serial.println("  icon <clear|cloudy|rain|snow|storm|fog|off>  weather reaction demo");
+  Serial.println("  night on | night off        force night screen on/off");
+  Serial.println("  sleep | wake                force OLED sleep / wake");
+  Serial.println("  reset                       reset mood=70 bond=5 touches=0");
+  Serial.println();
+}
+
+void printExprList() {
+  Serial.printf("Expressions (%d):\n", (int)EXPR_COUNT);
+  for (int i = 0; i < (int)EXPR_COUNT; i++) {
+    Serial.printf("  %2d  %s\n", i, expressionName((Expression)i));
+  }
+}
+
+void printStats() {
+  Serial.printf("stats: mood=%d bond=%d touches=%u lastSeen=%u\n",
+                mood, bond, touches, lastSeenEpoch);
+}
+
+void printInfo() {
+  unsigned long now = millis();
+  const char* scr = nightScreen ? "NIGHT" : (screenMode == SCREEN_INFO ? "INFO" : "FACE");
+  Serial.printf("info: screen=%s sleeping=%d nightForced=%d idle=%lu s\n",
+                scr, sleeping ? 1 : 0, nightForced ? 1 : 0, (now - lastActivity) / 1000UL);
+  Serial.printf("info: pose=%s target=%s blink=%d gaze=%d,%d\n",
+                expressionName(pose), expressionName(hasPending ? pendingPose : pose),
+                currentBlink(now), (int)lroundf(gazeX), (int)lroundf(gazeY));
+  Serial.printf("info: mood=%d bond=%d touches=%u hold=%s\n",
+                mood, bond, touches,
+                holdForever ? "forever" : (now < holdUntil ? "temp" : "none"));
+  Serial.printf("info: time=%s date=%s valid=%d hour=%d event=%s (auto=%s forced=%d)\n",
+                clockStr.c_str(), dateStr.c_str(), timeValid ? 1 : 0, curHour,
+                eventName(effectiveEvent()), eventName(autoEvent), hasForcedEvent ? 1 : 0);
+  Serial.printf("info: wifi=%d ip=%s rssi=%d weather=%d %.1fC %s icon=%d\n",
+                WiFi.status() == WL_CONNECTED ? 1 : 0,
+                WiFi.localIP().toString().c_str(), WiFi.RSSI(),
+                weatherAvailable ? 1 : 0, (double)temperature, getWeatherText(),
+                (int)weatherIcon);
+}
+
+void processCommand(String line) {
+  line.trim();
+  line.toLowerCase();
+  int sp = line.indexOf(' ');
+  String cmd = (sp < 0) ? line : line.substring(0, sp);
+  String arg = (sp < 0) ? String("") : line.substring(sp + 1);
+  arg.trim();
+  unsigned long now = millis();
+
+  if (cmd == "help" || cmd == "?") {
+    printHelp();
+  } else if (cmd == "list") {
+    printExprList();
+  } else if (cmd == "show") {
+    if (arg.length() == 0) {
+      Serial.println("Usage: show <n|name>   (try 'list')");
+      return;
+    }
+    Expression e;
+    if (!expressionFromName(arg.c_str(), e)) {
+      Serial.printf("Unknown expression '%s' (try 'list')\n", arg.c_str());
+      return;
+    }
+    showExpression(e, "show");
+  } else if (cmd == "next") {
+    nextExpressionStep();
+  } else if (cmd == "face" || cmd == "auto") {
+    resumeAuto();
+  } else if (cmd == "info") {
+    printInfo();
+  } else if (cmd == "stats") {
+    printStats();
+  } else if (cmd == "mood") {
+    if (arg.length() == 0) { Serial.println("Usage: mood <0-100>"); return; }
+    mood = clampInt(arg.toInt(), 0, 100);
+    stateDirty = true;
+    saveState(true);
+    Serial.printf("Mood set to %d\n", mood);
+  } else if (cmd == "bond") {
+    if (arg.length() == 0) { Serial.println("Usage: bond <0-100>"); return; }
+    bond = clampInt(arg.toInt(), 0, 100);
+    stateDirty = true;
+    saveState(true);
+    Serial.printf("Bond set to %d\n", bond);
+  } else if (cmd == "weather") {
+    lastActivity = now;
+    bool ok = updateWeather(true);
+    Serial.printf("Weather fetch %s\n", ok ? "OK" : "FAILED");
+    lastWeatherUpdate = millis();
+  } else if (cmd == "icon") {
+    WeatherIcon wi = WI_NONE;
+    if (arg == "clear" || arg == "sun") wi = WI_CLEAR;
+    else if (arg == "cloudy" || arg == "cloud") wi = WI_CLOUDY;
+    else if (arg == "rain") wi = WI_RAIN;
+    else if (arg == "snow") wi = WI_SNOW;
+    else if (arg == "storm") wi = WI_STORM;
+    else if (arg == "fog") wi = WI_FOG;
+    else if (arg == "off") {
+      weatherOverlayUntil = 0;
+      weatherIcon = realWeatherIcon;
+      Serial.println("Weather overlay cleared");
+      lastActivity = now;
+      return;
+    } else {
+      Serial.println("Usage: icon <clear|cloudy|rain|snow|storm|fog|off>");
+      return;
+    }
+    Expression e = weatherReactionExpr(wi);
+    startReaction(e, WEATHER_REACTION_MS);
+    weatherIcon = wi;
+    weatherOverlayUntil = millis() + WEATHER_REACTION_MS;
+    gazeTX = 4; gazeTY = -2;
+    nextSaccadeAt = millis() + WEATHER_REACTION_MS;
+    lastActivity = millis();
+    Serial.printf("Weather demo: %s + %s icon\n", expressionName(e), arg.c_str());
+  } else if (cmd == "event") {
+    if (arg == "auto") {
+      hasForcedEvent = false;
+      Serial.printf("Event override cleared; auto event = %s\n", eventName(autoEvent));
+    } else if (arg == "off" || arg == "none") {
+      hasForcedEvent = true;
+      forcedEvent = EVT_NONE;
+      Serial.println("Event overlay: off");
+    } else if (arg == "christmas" || arg == "xmas") {
+      hasForcedEvent = true;
+      forcedEvent = EVT_CHRISTMAS;
+      Serial.println("Event overlay: Christmas (Santa hat)");
+    } else if (arg == "newyear" || arg == "new-year" || arg == "new_year") {
+      hasForcedEvent = true;
+      forcedEvent = EVT_NEWYEAR;
+      Serial.println("Event overlay: New Year (fireworks)");
+    } else if (arg == "friday") {
+      hasForcedEvent = true;
+      forcedEvent = EVT_FRIDAY;
+      Serial.println("Event overlay: Friday (Fri-yay!)");
+    } else if (arg == "monday") {
+      hasForcedEvent = true;
+      forcedEvent = EVT_MONDAY;
+      Serial.println("Event overlay: Monday (Ugh, Mon)");
+    } else {
+      Serial.println("Usage: event <christmas|newyear|friday|monday|off|auto>");
+      return;
+    }
+    lastActivity = now;
+  } else if (cmd == "night") {
+    if (arg == "on") {
+      enterNightScreen(true);
+    } else if (arg == "off") {
+      if (nightScreen || nightForced) {
+        nightScreen = false;
+        nightForced = false;
+        if (!sleeping) oled.setContrast(BRIGHT_NORMAL);
+        Serial.println("Night mode off");
+      } else {
+        Serial.println("Night mode already off");
+      }
+      lastActivity = now;
+    } else {
+      Serial.println("Usage: night on|off");
+    }
+  } else if (cmd == "sleep") {
+    enterSleep("CLI");
+  } else if (cmd == "wake") {
+    if (sleeping) {
+      wakeUp();
+      Serial.println("Woke (CLI)");
+    } else {
+      Serial.println("Already awake");
+    }
+  } else if (cmd == "reset") {
+    mood = 70;
+    bond = 5;
+    touches = 0;
+    stateDirty = true;
+    saveState(true);
+    Serial.println("Reset: mood=70 bond=5 touches=0");
+  } else if (arg.length() == 0 && cmd.length() > 0) {
+    Serial.printf("Unknown command '%s' (try 'help')\n", cmd.c_str());
+  }
+}
+
+String cliLine;
+
+void handleSerial() {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      cliLine.trim();
+      if (cliLine.length() > 0) processCommand(cliLine);
+      cliLine = "";
+    } else if (cliLine.length() < 96) {
+      cliLine += c;
+    }
+  }
+}
+
+// =====================================
+// WIFI
+// =====================================
+void startWiFi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  lastWiFiAttempt = millis();
+}
+
 void maintainWiFi() {
   unsigned long now = millis();
 
   if (WiFi.status() == WL_CONNECTED) {
     if (!wifiWasConnected) {
       wifiWasConnected = true;
-
       Serial.printf("WiFi connected: IP=%s  RSSI=%d dBm\n",
                     WiFi.localIP().toString().c_str(), WiFi.RSSI());
-
       configTime(19800, 0, "pool.ntp.org", "time.google.com");
-
-      updateWeather();
+      lastTimeRefresh = 0;   // refresh clock as soon as NTP answers
+      updateWeather(true);
       lastWeatherUpdate = now;
     }
     return;
@@ -498,7 +1080,6 @@ void maintainWiFi() {
     Serial.println("WiFi connection lost");
   }
 
-  // Retry periodically (e.g. hotspot was off at boot)
   if (now - lastWiFiAttempt >= WIFI_RETRY_INTERVAL) {
     lastWiFiAttempt = now;
     Serial.println("WiFi retry...");
@@ -515,28 +1096,45 @@ void setup() {
   delay(300);
 
   Serial.println();
-  Serial.println("Pocket Sensei starting...");
+  Serial.println("Pocket Sensei Phase 1 starting... (type 'help' for test commands)");
+  randomSeed(micros());
 
   pinMode(TOUCH_PIN, INPUT_PULLDOWN);
 
+  loadState();
+
   Wire.begin(OLED_SDA, OLED_SCL);
-  Wire.setClock(100000);
-
+  Wire.setClock(400000);
   oled.begin();
-  oled.setContrast(180);
+  oled.setContrast(BRIGHT_NORMAL);
 
+  // boot splash
   oled.clearBuffer();
   oled.setFont(u8g2_font_6x12_tf);
   oled.drawStr(14, 22, "POCKET SENSEI");
   oled.drawStr(20, 40, "Hello friend!");
   oled.sendBuffer();
 
-  startWiFi();
+  unsigned long now = millis();
+  lastActivity = now;
+  lastFrame = now;
+  lastMoodDecay = now;
+  lastStateSave = now;
+  lastTimeRefresh = 0;
+  nextBlinkAt = now + 2500;
+  nextIdleAt = now + 5000;
+  nextSaccadeAt = now + 1500;
+  gazeX = 0; gazeY = 0; gazeTX = 0; gazeTY = 0;
+  pose = EXPR_SMILE;
+  pendingPose = EXPR_SMILE;
+  hasPending = false;
+  reactionUntil = now + 1800;
+  holdUntil = reactionUntil;
 
-  lastActivity = millis();
-  lastFrame = millis();
-  lastAnimation = millis();
-  lastWiFiAttempt = millis();
+  printHelp();
+
+  startWiFi();
+  lastWiFiAttempt = now;
 
   delay(900);
 }
@@ -547,36 +1145,69 @@ void setup() {
 void loop() {
   unsigned long now = millis();
 
+  handleSerial();
   handleTouch();
+
+  // clock cache + event auto detection (once a second)
+  if (lastTimeRefresh == 0 || now - lastTimeRefresh >= 1000) {
+    lastTimeRefresh = now;
+    refreshTimeCache();
+  }
+
   maintainWiFi();
+  updateAnimation(now);
 
-  // Emoji animation only in Emoji Mode
-  if (screenMode == EMOJI_MODE) {
-    updateAnimation();
+  // weather overlay (reaction icon + temp) expires after its 6 s window
+  if (weatherOverlayUntil != 0 && now >= weatherOverlayUntil) {
+    weatherOverlayUntil = 0;
+    weatherIcon = realWeatherIcon;
   }
 
-  // Weather refresh
-  if (WiFi.status() == WL_CONNECTED &&
-      now - lastWeatherUpdate >= WEATHER_INTERVAL) {
-
-    updateWeather();
-    lastWeatherUpdate = millis();
+  // weather refresh every 15 min
+  if (WiFi.status() == WL_CONNECTED && now - lastWeatherUpdate >= WEATHER_INTERVAL) {
+    lastWeatherUpdate = now;
+    updateWeather(true);
   }
 
-  // Sleep after inactivity
-  if (!sleeping &&
-      now - lastActivity >= SLEEP_TIME) {
-
-    sleeping = true;
-    oled.setPowerSave(1);
-    Serial.println("Inactivity - sleeping");
+  // auto night mode: dim moon+stars screen after 20 s idle at night
+  if (!sleeping && !nightScreen && !nightForced && isNightHour() &&
+      screenMode == SCREEN_FACE && (now - lastActivity) >= NIGHT_IDLE_MS) {
+    enterNightScreen(false);
   }
+
+  // inactivity sleep (2 min) -> OLED power save
+  if (!sleeping && (now - lastActivity) >= SLEEP_TIME) {
+    enterSleep("inactivity 2min");
+  }
+
+  // mood slowly decays while idle (every 5 min, min 10)
+  if (now - lastMoodDecay >= MOOD_DECAY_MS) {
+    lastMoodDecay = now;
+    if (mood > 10) {
+      mood--;
+      stateDirty = true;
+      Serial.printf("Mood decay -> %d\n", mood);
+    }
+  }
+  if (stateDirty && now - lastStateSave >= 60000UL) saveState();
 
   // OLED refresh
-  if (!sleeping && now - lastFrame >= 100) {
-    lastFrame = now;
-    drawScreen();
+  if (!sleeping) {
+    unsigned long interval = nightScreen ? FRAME_MS_NIGHT
+                            : (screenMode == SCREEN_INFO ? FRAME_MS_INFO : FRAME_MS_FACE);
+    if (now - lastFrame >= interval) {
+      lastFrame = now;
+      if (nightScreen) {
+        int ox = (int)lroundf(1.2f * sinf((float)now / 19000.0f));
+        int oy = (int)lroundf(0.8f * sinf((float)now / 27000.0f + 0.7f));
+        renderNight(now, clockStr.c_str(), ox, oy);
+      } else if (screenMode == SCREEN_INFO) {
+        drawInfoScreen();
+      } else {
+        drawFaceScreen(now);
+      }
+    }
   }
 
-  delay(10);
+  delay(2);
 }

@@ -6,10 +6,21 @@ A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, and
 
 ## Features
 
-- **OLED face** — animated expressions (smile, look left/right, blink, cute, angry) on a 0.96" 128x64 SSD1306 display
-- **Touch control** — short tap switches between the emoji face and the info screen; long press (~0.7 s) starts a 20 s cute-expression sequence
-- **Info screen** — WiFi status, NTP clock (UTC+5:30), date, and live weather from Open-Meteo
-- **Power saving** — OLED sleeps after 2 minutes of inactivity and wakes on touch
+**Phase 1 is live** — see [docs/TESTING.md](docs/TESTING.md) for a step-by-step test guide
+and [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned next.
+
+- **FaceEngine with 33 vector expressions** — neutral, smile, happy, excited, laugh, wink, love, kiss, cute, shy, sad, cry, angry, furious, surprised, curious, suspicious, confused, thinking, bored, sleepy, asleep, waking, dizzy, ko, sick, cold, hot, scared, mischief, proud, zen, robot
+- **Blink-hide transitions** — every expression swap happens behind a quick blink (eyes close, pose changes, eyes open)
+- **Idle life** — automatic blinks (including double blinks), eye saccades, micro-bob, weighted mood-based expression picks and a circadian rhythm (sleepy nights, lively mornings, calm evenings)
+- **Rich touch gestures** — single tap toggles face/info, double tap = love reaction, triple tap = next expression, gentle pats, petting (6+ calm taps = hearts), rapid mashing (angry/furious), long press 0.7 s = 20 s cute loop, hold 3 s = sleep
+- **Mood, bond and touch counter** — persisted in NVS with runtime decay (1 per 5 min) and offline decay (1 per hour away); shown on the info screen as `M<mood> B<bond>`
+- **Night mode** — after 20 s idle between 22:00 and 06:00 the OLED dims to a crescent moon + twinkling stars + floating Zzz + clock screen; a tap returns to the face
+- **Special-date overlays** — Santa hat on Dec 25, fireworks on Jan 1, `Fri-yay!` on Fridays, `Ugh, Mon` on Mondays
+- **Weather reactions** — a 6-second weather glance with matched expression, corner icon and temperature; refreshed every 15 min from Open-Meteo
+- **Info screen** — WiFi status, NTP clock (UTC+5:30), date, live weather and mood/bond badge
+- **Display polish** — 400 kHz I2C, 25 fps face rendering, anti-burn-in screen drift
+- **Serial test CLI** — exercise expressions, events, night mode, weather icons, mood/bond and more over USB (type `help`)
+- **Power saving** — OLED sleeps after 2 minutes of inactivity and wakes on touch with a stretch; the waking tap does not toggle screens
 - **3D-printed enclosure** — body, feet, hands and touch-sensor holder STLs included
 
 ## Hardware
@@ -75,13 +86,18 @@ pocket-sensei/
 │   ├── include/
 │   │   ├── secrets.example.h   Template for WiFi credentials
 │   │   └── secrets.h           Your credentials (git-ignored)
-│   └── src/main.cpp   Pocket Sensei application firmware
+│   └── src/
+│       ├── main.cpp   Pocket Sensei logic, gestures, mood/NVS, WiFi, weather, CLI
+│       ├── face.h     FaceEngine API (expressions, overlays, night screen)
+│       └── face.cpp   Vector face drawing (33 expressions + animations)
 ├── hardware/
 │   └── stls/          3D printable parts (body, feet, hands, touch holder)
 ├── docs/
 │   ├── Desk Buddy.docx  Original design document and sketch
-│   └── ROADMAP.md       Researched feature ideas, references and roadmap
+│   ├── ROADMAP.md       Researched feature ideas, references and roadmap
+│   └── TESTING.md       Phase 1 feature testing guide
 └── tools/
+    ├── sensei_cli.py    Interactive serial test console (pyserial)
     └── serial_capture.py  Serial log capture helper
 ```
 
@@ -105,16 +121,29 @@ Then edit `secrets.h`:
 
 ## Firmware behaviour
 
-- Boots straight into the animated emoji face; WiFi connects in the background
+- Boots into the animated face (smile → idle engine); WiFi connects in the background
 - Connects to the configured 2.4 GHz hotspot, retrying every 30 s if unavailable
 - On connect: syncs the clock over NTP (UTC+5:30) and fetches current weather
-  from Open-Meteo (refreshed every 15 minutes)
-- **Short tap** — toggles between the emoji face and the info screen
-  (WiFi status, clock, date, weather)
-- **Long press** (~0.7 s, released before sleep) — 20 second cute-expression loop
+  from Open-Meteo (refreshed every 15 minutes), playing a 6 s weather reaction
+- **Idle** — eyes blink, glance around and bob; expressions change every few
+  seconds from a mood-and-time-of-day weighted pool, hidden behind a blink
+- **Touch gestures** (TTP223 pad, resolved 380 ms after the last tap):
+  - single tap — toggle face ↔ info screen (`WiFi`, `M… B…`, clock, date, weather)
+  - double tap — love reaction
+  - triple tap — next expression (steps through all 33)
+  - 4–5 calm taps — gentle pats (cute)
+  - 6+ calm taps (~150–350 ms apart) — petting (hearts, bond grows)
+  - 4+ rapid taps (< ~140 ms apart) — annoyed; 8+ = furious
+  - hold 0.7 s — 20 s cute expression loop
+  - hold 3 s — force sleep
+- **Mood / bond** — saved in NVS; mood decays 1 per 5 min idle and 1 per hour away
+- **Night mode** — 22:00–06:00, after 20 s idle: dim moon/stars/Zzz/clock screen;
+  a tap returns to the face without toggling screens
 - **Sleep** — after 2 minutes without touch the OLED powers down; touching it
-  wakes the display without changing screens
-- Serial log at 115200 baud reports WiFi, weather, touch and sleep events
+  wakes the display with a stretch pose and does not change screens
+- **Special dates** — Christmas hat (Dec 25), New Year fireworks (Jan 1),
+  `Fri-yay!` (Fridays), `Ugh, Mon` (Mondays)
+- Serial log at 115200 baud reports all events, plus a test CLI (`help`)
 
 ## Build & flash
 
@@ -129,6 +158,37 @@ pio run -t upload       # flash (add --upload-port COMx if needed)
 Serial monitor runs at **115200 baud**. The build enables USB CDC on boot for the
 ESP32-C3 native USB port (`ARDUINO_USB_CDC_ON_BOOT=1`).
 
+The build uses the `huge_app.csv` partition table (3 MB app slot) so Phase 1+
+features fit comfortably; the firmware sits at roughly 37% of the slot.
+
+### Interactive test console
+
+```bash
+pip install pyserial        # once
+python tools/sensei_cli.py COM5
+```
+
+Then type `help`, `list`, `show 6`, `event friday`, `icon storm`, `night on`,
+`stats`, etc. See [docs/TESTING.md](docs/TESTING.md) for every command and what
+to expect on the OLED.
+
+### Quick serial CLI example
+
+```
+help
+list
+show 6            # love eyes (0..32 or name)
+next              # kiss
+face              # back to autonomous idle
+mood 90           # lively expression pool
+event newyear     # fireworks overlay
+icon storm        # weather reaction demo
+night on          # force night screen
+night off
+stats
+reset
+```
+
 ## Current status
 
 - [x] Hardware test firmware: OLED detected at `0x3C`, WiFi connects, serial diagnostics working
@@ -136,7 +196,9 @@ ESP32-C3 native USB port (`ARDUINO_USB_CDC_ON_BOOT=1`).
 - [x] Full Pocket Sensei application ported (SSD1306 driver, direct WiFi with retry, touch input with pull-down, sleep/wake fix)
 - [x] Verified on hardware: WiFi connect, weather fetch, short tap (screen toggle), long press (cute expression loop)
 - [x] Verified on hardware: OLED sleep after 2 minutes of inactivity
-- [ ] Verify info screen clock/date and wake-on-touch behaviour on the OLED
+- [x] **Phase 1 firmware** — FaceEngine + 33 expressions, idle life, gesture engine, mood/bond NVS, night mode, events, weather reactions, 400 kHz I2C, anti-burn-in drift
+- [x] Phase 1 serial verification: all 33 expressions render without crash; WiFi/NTP/weather/Christmas event; auto night mode at 20 s idle; inactivity sleep at 2 min; CLI commands (show/next/face/info/stats/mood/bond/weather/icon/event/night/sleep/wake/reset)
+- [ ] Phase 1 visual + touch check on the OLED (use [docs/TESTING.md](docs/TESTING.md))
 - [ ] Add project photos and wiring diagram
 
 ## License
