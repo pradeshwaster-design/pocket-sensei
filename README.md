@@ -9,10 +9,10 @@ A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, and
 **Phase 1 is live** — see [docs/TESTING.md](docs/TESTING.md) for a step-by-step test guide
 and [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned next.
 
-- **FaceEngine with 33 vector expressions** — neutral, smile, happy, excited, laugh, wink, love, kiss, cute, shy, sad, cry, angry, furious, surprised, curious, suspicious, confused, thinking, bored, sleepy, asleep, waking, dizzy, ko, sick, cold, hot, scared, mischief, proud, zen, robot
+- **FaceEngine with 37 vector expressions** — neutral, smile, happy, excited, laugh, wink, love, kiss, cute, shy, sad, cry, angry, furious, surprised, curious, suspicious, confused, thinking, bored, sleepy, asleep, waking, dizzy, ko, sick, cold, hot, scared, mischief, proud, zen, robot, enraged, livid, bliss, euphoric
 - **Blink-hide transitions** — every expression swap happens behind a quick blink (eyes close, pose changes, eyes open)
 - **Idle life** — automatic blinks (including double blinks), eye saccades, micro-bob, weighted mood-based expression picks and a circadian rhythm (sleepy nights, lively mornings, calm evenings)
-- **Rich touch gestures** — single tap toggles face/info, double tap = love reaction, triple tap = next expression, gentle pats, petting (6+ calm taps = hearts), rapid mashing (angry/furious), long press 0.7 s = 20 s cute loop, hold 10 s = sleep
+- **Live-escalating touch gestures** — single tap toggles face/info, double tap = love reaction, triple tap = next expression; fast tapping reacts live and escalates 4 angry → 8 furious → 12 enraged → 16 livid, calm petting escalates live 4 cute → 6 love → 10 bliss → 15 euphoric; holding soothes by duration (0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric); double tap + hold the third press 10 s = sleep (petting and hold soothing never trigger sleep)
 - **Mood, bond and touch counter** — persisted in NVS with runtime decay (1 per 5 min) and offline decay (1 per hour away); shown on the info screen as `M<mood> B<bond>`
 - **Night mode** — after 20 s idle between 22:00 and 06:00 the OLED dims to a crescent moon + twinkling stars + floating Zzz + clock screen; a tap returns to the face
 - **Special-date overlays** — Santa hat on Dec 25, fireworks on Jan 1, `Fri-yay!` on Fridays, `Ugh, Mon` on Mondays
@@ -89,7 +89,7 @@ pocket-sensei/
 │   └── src/
 │       ├── main.cpp   Pocket Sensei logic, gestures, mood/NVS, WiFi, weather, CLI
 │       ├── face.h     FaceEngine API (expressions, overlays, night screen)
-│       └── face.cpp   Vector face drawing (33 expressions + animations)
+│       └── face.cpp   Vector face drawing (37 expressions + animations)
 ├── hardware/
 │   └── stls/          3D printable parts (body, feet, hands, touch holder)
 ├── docs/
@@ -128,15 +128,15 @@ Then edit `secrets.h`:
 - **Idle** — eyes blink, glance around and bob; expressions change every few
   seconds from a mood-and-time-of-day weighted pool, hidden behind a blink
 - **Touch gestures** (TTP223 pad, **interrupt-driven** so short taps and taps during display/network work are queued and never missed; 8 ms edge debounce):
-  - resolution waits 320 ms of silence after a single tap, 380 ms after 2+ taps
+  - resolution waits 320 ms of silence after a single tap, 380 ms after 2+ taps — only needed for 1–3 taps; from the 4th tap on, reactions update **live on the tap itself**
   - single tap — toggle face ↔ info screen (`WiFi`, `M… B…`, clock, date, weather)
   - double tap — love reaction
-  - triple tap — next expression (steps through all 33)
-  - 4–5 calm taps — gentle pats (cute)
-  - 6+ calm taps (~220–350 ms apart, avg gap ≥ 215 ms) — petting (hearts, bond grows)
-  - 4+ fast taps (avg gap < 215 ms, ~5 taps/sec) — annoyed; 8+ = furious
-  - hold 0.7 s — 20 s cute expression loop
-  - hold 10 s — force sleep
+  - triple tap — next expression (steps through all 37; the third tap must be quick, under 0.35 s)
+  - **fast tapping** (avg gap < 215 ms, ~5 taps/sec or faster) escalates live while you keep tapping: **4 taps = angry → 8 = furious → 12 = enraged → 16+ = livid** (max)
+  - **calm tapping** (avg gap ≥ 215 ms, ~220–330 ms apart) escalates live while you keep tapping: **4 taps = gentle pats (cute) → 6 = petting (love, hearts) → 10 = bliss → 15+ = euphoric** (max)
+  - each threshold fires on the tap that reaches it; the reaction lingers when you stop (2.5 s angry, 3.5 s furious, 4.8 s enraged, 6.5 s livid; 3 s cute, 4.5 s love, 5.5 s bliss, 6.5 s euphoric), and a 1.5 s pause ends the live streak
+  - **hold soothing** (keep holding from idle or after any taps): **0.7 s = cute → 2.5 s = love → 5 s = bliss → 8 s+ = euphoric**; after release it lingers 3 s / 4.5 s / 6 s / 7.5 s. Hold soothing **never sleeps**, however long you hold
+  - **sleep combo** — double tap, then immediately press and hold the third press: after 0.35 s the OLED shows `sleepy` (sleep armed); release early cancels; hold 10 s to sleep. A quick third tap still counts as a triple tap. Petting and hold soothing never trigger sleep
 - **Mood / bond** — saved in NVS; mood decays 1 per 5 min idle and 1 per hour away
 - **Night mode** — 22:00–06:00, after 20 s idle: dim moon/stars/Zzz/clock screen;
   a tap returns to the face without toggling screens
@@ -172,15 +172,22 @@ python tools/sensei_cli.py COM5
 Then type `help`, `list`, `show 6` (or just `6`), `touch`, `sim double`,
 `event friday`, `icon storm`, `night on`, `stats`, etc. See
 [docs/TESTING.md](docs/TESTING.md) for every command and what to expect on the
-OLED. `sim <tap|double|triple|pats|pet|rapid|furious|long|sleep>` exercises the
-touch state machine without the pad; `touch` shows live IRQ/queue diagnostics.
+OLED. `sim <gesture>` exercises the touch logic without the pad:
+
+- calm live escalation: `pats`, `pet`, `bliss`, `euphoric`
+- anger escalation: `rapid`, `furious`, `enraged`, `livid`
+- hold soothing: `long` (0.9 s), `soothe` (10.5 s, proves hold never sleeps)
+- sleep combo: `sleep` (double tap + 10.2 s hold), `cancel` (released after 1.5 s)
+- basics: `tap`, `double`, `triple`
+
+`touch` shows live IRQ, queue, live-level, sleep-arm and soothe diagnostics.
 
 ### Quick serial CLI example
 
 ```
 help
 list
-show 6            # love eyes (0..32 or name)
+show 6            # love eyes (0..36 or name)
 next              # kiss
 face              # back to autonomous idle
 mood 90           # lively expression pool
@@ -197,11 +204,12 @@ reset
 - [x] Hardware test firmware: OLED detected at `0x3C`, WiFi connects, serial diagnostics working
 - [x] Touch sensor verified on GPIO4 (TTP223, A/B open, 3.3 V)
 - [x] Full Pocket Sensei application ported (SSD1306 driver, direct WiFi with retry, touch input with pull-down, sleep/wake fix)
-- [x] Verified on hardware: WiFi connect, weather fetch, short tap (screen toggle), long press (cute expression loop)
+- [x] Verified on hardware: WiFi connect, weather fetch, short tap (screen toggle), long press (soothing)
 - [x] Verified on hardware: OLED sleep after 2 minutes of inactivity
-- [x] **Phase 1 firmware** — FaceEngine + 33 expressions, idle life, gesture engine, mood/bond NVS, night mode, events, weather reactions, 400 kHz I2C, anti-burn-in drift
-- [x] Phase 1 serial verification: all 33 expressions render without crash; WiFi/NTP/weather/Christmas event; auto night mode at 20 s idle; inactivity sleep at 2 min; CLI commands (show/next/face/info/stats/mood/bond/weather/icon/event/night/sleep/wake/reset)
+- [x] **Phase 1 firmware** — FaceEngine + 37 expressions, idle life, gesture engine, mood/bond NVS, night mode, events, weather reactions, 400 kHz I2C, anti-burn-in drift
+- [x] Phase 1 serial verification: all 37 expressions render without crash; WiFi/NTP/weather/Christmas event; auto night mode at 20 s idle; inactivity sleep at 2 min; CLI commands (show/next/face/info/stats/mood/bond/weather/icon/event/night/sleep/wake/reset/touch/sim)
 - [x] Interrupt-driven touch input + fixed gesture tap count (all gesture branches verified with `sim` over serial)
+- [x] Live escalation verified with `sim`: rapid tapping 4 angry → 8 furious → 12 enraged → 16 livid; calm petting 4 cute → 6 love → 10 bliss → 15 euphoric; hold soothing 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric (10.5 s hold stays awake and lingers); double-tap + 10 s third-press hold sleeps; early release cancels; triple tap still works
 - [ ] Phase 1 visual + physical touch check on the OLED (use [docs/TESTING.md](docs/TESTING.md))
 - [ ] Add project photos and wiring diagram
 

@@ -42,7 +42,7 @@ commercial desktop companions, plus a prioritized feature menu for our hardware:
 ### 2. Touch reactivity (existing TTP223)
 
 - **Gesture engine**: single tap, double tap, triple tap, long press, hold, rapid/multi taps, petting streaks.
-- **Reaction ideas**: single = boop then smile; double = random expression / love; triple = next screen or back; 0.7 s hold = cute loop (current); 3 s hold = sleep / guard / menu; rapid taps = annoyed/angry; wake = startled or annoyed yawn; sustained petting = hearts + purr.
+- **Reaction ideas**: single = boop then smile; double = random expression / love; triple = next screen or back; hold = duration-based soothing (current: 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric); double tap + 10 s hold = sleep (current); live rapid taps = angry → furious → enraged → livid (current); live calm taps = pats → petting → bliss → euphoric (current); wake = startled or annoyed yawn; 3 s hold = guard / menu (planned).
 - **Desk guard**: web-armed mode; touch triggers flashing alarm face (and buzzer later).
 - **Bond / petting meter**: repeated care builds affection; too much poking makes Sensei grumpy.
 - **Remappable gestures** from web dashboard.
@@ -89,8 +89,8 @@ commercial desktop companions, plus a prioritized feature menu for our hardware:
 
 ## Engineering notes
 
-- **Flash**: current build uses ~87% of the 1.25 MB app slot. Switch `board_build.partitions`
-  to a larger app layout (e.g. `huge_app.csv`) before adding features.
+- **Flash**: current build uses ~37% of the 3 MB app slot (`huge_app.csv`), leaving room
+  for Phase 2 features.
 - **I2C speed**: raise from 100 kHz to 400 kHz for smoother 20–30 fps animations; use
   partial/dirty-rect redraws instead of full-buffer flushes where possible.
 - **Animations**: store frames in `PROGMEM`, keep per-frame rendering lightweight; avoid
@@ -102,7 +102,7 @@ commercial desktop companions, plus a prioritized feature menu for our hardware:
 ## Recommended roadmap
 
 ### Phase 1 — Character upgrade (no new hardware)
-FaceEngine with eased transitions + blink-hide; 20–30 expressions; idle life (blinks,
+FaceEngine with eased transitions + blink-hide; 30+ expressions (37 now); idle life (blinks,
 saccades, glance, micro-bob, boredom, yawn, cameos); richer touch gestures + reactions;
 mood/bond/circadian persistence in NVS; night mode; special-date & weather reactions;
 400 kHz I2C; anti-burn-in shift.

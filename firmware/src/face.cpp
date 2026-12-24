@@ -383,6 +383,58 @@ static void steamPuff(int x, int y, uint32_t now, int i) {
   disc(xx + 3, yy + 1, imax(1, rr - 1), 1);
 }
 
+// Flickering flame at a bottom corner (ENRAGED / LIVID)
+static void flame(int x, int yBase, uint32_t now, int phase, bool big = false) {
+  int f = (((int)(now / 70) + phase * 5) % 6 + 6) % 6;
+  int tri = (f < 3) ? f : (6 - f);                  // 0..2..0 flicker
+  int h = (big ? 13 : 8) + tri * 2;
+  int sway = (((int)(now / 140) + phase) % 2) ? 1 : -1;
+  ftri(x - 4, yBase, x + 4, yBase, x + sway, yBase - h, 1);
+  ftri(x - 2, yBase - 1, x + 2, yBase - 1, x + sway, yBase - h + 4, 0);  // dark hollow core
+}
+
+// Flickering lightning bolt (ENRAGED / LIVID)
+static void bolt(int x, int y, uint32_t now, int phase, bool flip = false) {
+  if ((((int)(now / 90) + phase) % 3) == 0) return;  // drops out now and then
+  int d = flip ? -1 : 1;
+  thickLine(x + 3 * d, y, x - 2 * d, y + 8, 1, 1);
+  thickLine(x - 2 * d, y + 8, x + 3 * d, y + 8, 1, 1);
+  thickLine(x + 3 * d, y + 8, x - 3 * d, y + 18, 1, 1);
+}
+
+// Giant serrated maw: framed mouth with upper and lower fangs (LIVID)
+static void mouthJagged(int yTop = 40, int yBot = 56, int halfW = 26, int teeth = 8, int toothLen = 7) {
+  rframe(64 - halfW - 2, yTop - 2, 2 * halfW + 5, yBot - yTop + 6, 4, 1);
+  for (int i = 0; i < teeth; i++) {
+    int x0 = 64 - halfW + (2 * halfW * i) / teeth;
+    int x1 = 64 - halfW + (2 * halfW * (i + 1)) / teeth;
+    int xm = (x0 + x1) / 2;
+    ftri(x0, yTop, x1, yTop, xm, yTop + toothLen, 1);
+    ftri(x0, yBot, x1, yBot, xm, yBot - toothLen, 1);
+  }
+}
+
+// Slow drifting hearts rising on both sides (BLISS)
+static void floatHeartsSlow(uint32_t now) {
+  for (int i = 0; i < 4; i++) {
+    int p = (int)((now / 95 + (uint32_t)(i * 46)) % 150);
+    int y = 54 - p / 2;
+    if (y < 12 || y > 52) continue;
+    int side = (i % 2 == 0) ? 14 : 114;
+    int x = side + iround(3.0f * sinf((float)now / 520.0f + (float)i * 1.3f));
+    heart(x, y, (i % 3 == 0) ? 4 : 3, 1);
+  }
+}
+
+// Bright twinkling sparkle (white on black, unlike the dark cut sparkle)
+static void sparkleBright(int x, int y, uint32_t now, int phase) {
+  int ph = (int)((now / 220 + (uint32_t)(phase * 53)) % 4);
+  int s = (ph == 0) ? 1 : (ph == 1) ? 3 : (ph == 2) ? 2 : 1;
+  thickLine(x - s, y, x + s, y, 0, 1);
+  thickLine(x, y - s, x, y + s, 0, 1);
+  if (s >= 2) pix(x, y, 1);
+}
+
 // Stars orbiting above the head (KO)
 static void koStars(uint32_t now) {
   for (int i = 0; i < 3; i++) {
@@ -816,6 +868,80 @@ static void drawExpression(Expression e) {
       fbox(70, 47, 4, 4, 1);
       break;
 
+    case EXPR_ENRAGED:
+      // angrier than furious: heavier brows, bigger gritted teeth,
+      // twin anger veins, steam, corner flames and a hard shake
+      thickLine(ELX - 12, EY - 18, ELX + 11, EY - 7, 1);
+      thickLine(ERX + 12, EY - 18, ERX - 11, EY - 7, 1);
+      eyeDisc(ELX, EY + 3, 8);
+      eyeDisc(ERX, EY + 3, 8);
+      mouthGrit(43, 34, 13);
+      angerMark(16, 14, gNow);
+      angerMark(112, 14, gNow + 100);
+      steamPuff(10, 24, gNow, 0);
+      steamPuff(118, 24, gNow, 1);
+      steamPuff(22, 18, gNow, 2);
+      steamPuff(106, 18, gNow, 3);
+      flame(12, 60, gNow, 0);
+      flame(116, 60, gNow, 1);
+      flame(27, 62, gNow, 2);
+      flame(101, 62, gNow, 3);
+      break;
+
+    case EXPR_LIVID:
+      // maximum rage: blazing ring eyes under massive brows, a giant
+      // serrated maw, forehead vein, lightning, big flames, heavy shake
+      // plus a periodic inverted-screen flash (applied in renderFace)
+      thickLine(ELX - 13, EY - 20, ELX + 12, EY - 6, 2);
+      thickLine(ERX + 13, EY - 20, ERX - 12, EY - 6, 2);
+      eyeScared(ELX, EY + 4);
+      eyeScared(ERX, EY + 4);
+      mouthJagged();
+      angerMark(64, 12, gNow);
+      bolt(12, 9, gNow, 0, false);
+      bolt(116, 10, gNow, 1, true);
+      steamPuff(10, 26, gNow, 0);
+      steamPuff(118, 26, gNow, 1);
+      steamPuff(24, 20, gNow, 2);
+      steamPuff(104, 20, gNow, 3);
+      steamPuff(36, 10, gNow, 4);
+      steamPuff(92, 10, gNow, 5);
+      flame(11, 60, gNow, 0, true);
+      flame(117, 60, gNow, 1, true);
+      flame(26, 62, gNow, 2, true);
+      flame(102, 62, gNow, 3, true);
+      break;
+
+    case EXPR_BLISS:
+      // deep calm: closed content eyes with lashes, strong blush,
+      // gentle smile, slow drifting hearts and soft twinkles
+      eyeClosed(ELX, EY + 1, 10);
+      eyeClosed(ERX, EY + 1, 10);
+      line(ELX - 12, EY + 4, ELX - 15, EY + 2, 1);
+      line(ERX + 12, EY + 4, ERX + 15, EY + 2, 1);
+      mouthSmile(8, 44, 1);
+      blush(20, 42, true);
+      blush(108, 42, true);
+      floatHeartsSlow(gNow);
+      sparkleBright(14, 14, gNow, 0);
+      sparkleBright(112, 16, gNow, 1);
+      break;
+
+    case EXPR_EUPHORIC:
+      // peak joy: delighted ^ ^ eyes, wide open smile, strong blush,
+      // rising hearts on both sides and bright sparkles
+      eyeArc(ELX, EY, 11);
+      eyeArc(ERX, EY, 11);
+      mouthOpen(41, 15, 13, true);
+      blush(20, 42, true);
+      blush(108, 42, true);
+      floatHearts(gNow);
+      sparkleBright(14, 12, gNow, 0);
+      sparkleBright(114, 14, gNow, 1);
+      sparkleBright(18, 52, gNow, 2);
+      sparkleBright(110, 52, gNow, 3);
+      break;
+
     default:
       eyeOpen(ELX, EY, 20, 24, 7);
       eyeOpen(ERX, EY, 20, 24, 7);
@@ -838,6 +964,16 @@ void renderFace(const FaceContext& c) {
 
   if (c.expr == EXPR_COLD) gOX += ((c.now / 55) % 2) ? 1 : -1;
   if (c.expr == EXPR_FURIOUS) gOX += ((c.now / 70) % 2) ? 1 : -1;
+  if (c.expr == EXPR_ENRAGED) {
+    // strong 2-axis shake
+    gOX += ((c.now / 45) % 2) ? 1 : -1;
+    gOY += ((c.now / 70) % 2) ? 1 : -1;
+  }
+  if (c.expr == EXPR_LIVID) {
+    // heavy 2-axis shake, faster and wider than enraged
+    gOX += ((c.now / 30) % 2) ? 2 : -2;
+    gOY += ((c.now / 50) % 2) ? 1 : -1;
+  }
   if (c.expr == EXPR_SCARED) {
     gOX += ((c.now / 45) % 2) ? 1 : -1;
     gOY += ((c.now / 60) % 2) ? 1 : -1;
@@ -847,6 +983,12 @@ void renderFace(const FaceContext& c) {
   drawExpression(c.expr);
   drawEventOverlay(c.event, c.now);
   if (c.hasWeather) drawWeatherOverlay(c.weatherIcon, c.temp);
+  // LIVID: "seeing red" pulse - invert the whole framebuffer briefly
+  if (c.expr == EXPR_LIVID && ((c.now / 120) % 5) == 0) {
+    uint8_t* buf = oled.getBufferPtr();
+    uint16_t sz = (uint16_t)oled.getBufferTileWidth() * (uint16_t)oled.getBufferTileHeight() * 8U;
+    for (uint16_t i = 0; i < sz; i++) buf[i] = (uint8_t)~buf[i];
+  }
   oled.sendBuffer();
 }
 
@@ -902,7 +1044,8 @@ static const char* kExprNames[EXPR_COUNT] = {
   "neutral", "smile", "happy", "excited", "laugh", "wink", "love", "kiss", "cute", "shy",
   "sad", "cry", "angry", "furious", "surprised", "curious", "suspicious", "confused",
   "thinking", "bored", "sleepy", "asleep", "waking", "dizzy", "ko", "sick", "cold",
-  "hot", "scared", "mischief", "proud", "zen", "robot"
+  "hot", "scared", "mischief", "proud", "zen", "robot",
+  "enraged", "livid", "bliss", "euphoric"
 };
 
 const char* expressionName(Expression e) {
@@ -936,6 +1079,10 @@ bool expressionFromName(const char* name, Expression& out) {
   if (strcmp(buf, "sideeye") == 0) { out = EXPR_SUSPICIOUS; return true; }
   if (strcmp(buf, "queasy") == 0 || strcmp(buf, "sweat") == 0) { out = EXPR_SICK; return true; }
   if (strcmp(buf, "mad") == 0) { out = EXPR_ANGRY; return true; }
+  if (strcmp(buf, "rage") == 0 || strcmp(buf, "fuming") == 0) { out = EXPR_ENRAGED; return true; }
+  if (strcmp(buf, "seething") == 0 || strcmp(buf, "berserk") == 0) { out = EXPR_LIVID; return true; }
+  if (strcmp(buf, "blissful") == 0 || strcmp(buf, "content") == 0) { out = EXPR_BLISS; return true; }
+  if (strcmp(buf, "euphoria") == 0 || strcmp(buf, "ecstatic") == 0 || strcmp(buf, "overjoyed") == 0) { out = EXPR_EUPHORIC; return true; }
   if (strcmp(buf, "naughty") == 0) { out = EXPR_MISCHIEF; return true; }
   if (strcmp(buf, "sleeping") == 0) { out = EXPR_ASLEEP; return true; }
   return false;

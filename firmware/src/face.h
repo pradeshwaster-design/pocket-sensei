@@ -9,7 +9,7 @@
 
 extern U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled;
 
-// 33 expressions
+// 37 expressions (indices 0..32 are stable; new levels are appended)
 enum Expression : uint8_t {
   EXPR_NEUTRAL = 0,
   EXPR_SMILE,
@@ -44,6 +44,10 @@ enum Expression : uint8_t {
   EXPR_PROUD,
   EXPR_ZEN,
   EXPR_ROBOT,
+  EXPR_ENRAGED,
+  EXPR_LIVID,
+  EXPR_BLISS,
+  EXPR_EUPHORIC,
   EXPR_COUNT
 };
 

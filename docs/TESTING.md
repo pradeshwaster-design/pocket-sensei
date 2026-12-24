@@ -1,8 +1,9 @@
 # Pocket Sensei — Phase 1 Testing Guide
 
-How to test every feature added in **Phase 1** (FaceEngine + 33 expressions, idle
-life, touch gestures, mood/bond persistence, night mode, events, weather
-reactions, 400 kHz I2C, anti-burn-in drift).
+How to test every feature added in **Phase 1** (FaceEngine + 37 expressions, idle
+life, live-escalating touch gestures, hold-duration soothing, mood/bond
+persistence, night mode, events, weather reactions, 400 kHz I2C, anti-burn-in
+drift).
 
 > Everything below works on the current hardware — no extra parts needed.
 
@@ -48,13 +49,13 @@ The exact order can vary slightly (NTP/weather take a few seconds).
 
 ---
 
-## 1. Expression showcase — test all 33 faces
+## 1. Expression showcase — test all 37 faces
 
 Send these commands in the serial console:
 
 | Command | What to do |
 |---|---|
-| `list` | Prints all 33 expressions with their numbers |
+| `list` | Prints all 37 expressions with their numbers |
 | `show <n>` or `show <name>` | Holds one expression (blink-hide transition) until you change it. A bare number also works: just type `6` |
 | `next` | Moves to the next expression |
 | `face` / `auto` | Returns to autonomous idle behaviour |
@@ -97,6 +98,15 @@ is paused (`hold=forever` in `info`), so you can study each face.
 | 30 | `proud` | `^ ^` eyes, big smile, four twinkling sparkles |
 | 31 | `zen` | Closed curved eyes, gentle smile, one twinkle |
 | 32 | `robot` | Rectangular framed eyes with moving square pupils, antenna, segmented mouth |
+| 33 | `enraged` | Heavier brows, wider gritted teeth, twin pulsing anger veins, 4 steam puffs, flickering corner flames, two-axis shake |
+| 34 | `livid` | Maximum rage: massive brows, wide strained ring eyes, giant serrated fanged maw, forehead vein, flickering lightning bolts, 6 steam puffs, 4 big flames, heavy wide shake, and a periodic inverted-screen "seeing red" flash |
+| 35 | `bliss` | Deep calm: closed content eyes with lashes, strong blush, gentle smile, slow drifting hearts, soft twinkling sparkles, slow breathing bob |
+| 36 | `euphoric` | Peak joy: delighted `^ ^` eyes, wide open smile with tongue, strong blush, rising hearts on both sides, 4 bright sparkles, excited bouncing bob |
+
+> Indices 0–32 are unchanged, so old numbers and names still map to the same faces.
+> Aliases for the new faces: `rage` / `fuming` → `enraged`,
+> `seething` / `berserk` → `livid`, `blissful` / `content` → `bliss`,
+> `euphoria` / `ecstatic` / `overjoyed` → `euphoric`.
 
 **Blink-hide:** every expression change (CLI, idle change, triple tap) happens
 behind a quick blink: eyes close (~70 ms), the pose swaps, eyes open (~130 ms).
@@ -152,61 +162,154 @@ or a tap during an OLED refresh / weather fetch is captured, so taps are not
 missed by the main loop. See `touch` in the console to confirm interrupts are
 firing (`irq=` increases when you tap).
 
-After the last tap, the firmware waits for a short silence to decide the gesture:
+Only the first three taps wait for silence before reacting:
 - **320 ms** after tap 1 (so a single tap toggles the screen quickly)
-- **380 ms** after tap 2 and beyond (room for triple taps and calm petting)
+- **380 ms** after tap 2 (room for triple taps and the sleep combo)
+
+**From the 4th tap on, the reaction updates live on the tap itself** — no
+waiting for silence. Fast tapping (average gap **< 215 ms**) escalates anger;
+calm tapping (average gap **≥ 215 ms**) escalates soothing. The level is based
+on the streak count, and the reaction lingers after you stop; a **1.5 s pause**
+ends the live streak (log `Live rapid/calm ended at xN`).
+
+### 3.1 Live anger escalation (fast tapping, avg gap < 215 ms)
+
+| Tap count | Level | Face | Linger | Log |
+|---|---|---|---|---|
+| 4 | angry | `angry` | 2.5 s | `Live rapid x4 - angry! keep tapping: x8 furious, x12 enraged, x16 livid` |
+| 8 | furious | `furious` | 3.5 s | `Escalated x8 - FURIOUS! keep tapping: x12 enraged, x16 livid` |
+| 12 | enraged | `enraged` | 4.8 s | `Escalated x12 - ENRAGED! keep tapping: x16 livid` |
+| 16+ | livid (max) | `livid` | 6.5 s | `Escalated x16 - LIVID!! (max anger)` |
+
+Each threshold fires on the tap that reaches it, so you see `angry` at tap 4,
+`furious` at tap 8, `enraged` at tap 12 and `livid` at tap 16 **while you are
+still tapping**. Keep tapping past 16 and it stays at `livid`. When you stop,
+the face lingers for that level's linger time, then idle resumes.
+
+### 3.2 Live calm escalation (calm tapping, avg gap ≥ 215 ms)
+
+| Tap count | Level | Face | Linger | Log |
+|---|---|---|---|---|
+| 4 | gentle pats | `cute` | 3.0 s | `Live calm x4 - gentle pats (cute)! keep tapping: x6 love, x10 bliss, x15 euphoric` |
+| 6 | petting | `love` (hearts) | 4.5 s | `Escalated x6 - petting (love, hearts)! keep tapping: x10 bliss, x15 euphoric` |
+| 10 | bliss | `bliss` | 5.5 s | `Escalated x10 - bliss! keep tapping: x15 euphoric` |
+| 15+ | euphoric (max) | `euphoric` | 6.5 s | `Escalated x15 - EUPHORIC!! (max soothing)` |
+
+The calm/rapid split is decided from the average gap at the 4th tap and stays
+fixed for that streak.
+
+### 3.3 Hold-duration soothing (keep holding)
+
+Holding the pad down soothes the longer you hold. It starts at **0.7 s** and
+escalates while your finger stays down:
+
+| Held for | Face | Linger after release | Log |
+|---|---|---|---|
+| 0.7 s | `cute` | 3.0 s | `Long press - soothing: cute (hold 2.5 s love, 5 s bliss, 8 s euphoric)` |
+| 2.5 s | `love` | 4.5 s | `Soothing escalated L2 - love (held 2.5 s)` |
+| 5.0 s | `bliss` | 6.0 s | `Soothing escalated L3 - bliss (held 5.0 s)` |
+| 8.0 s+ | `euphoric` | 7.5 s | `Soothing escalated L4 - euphoric (held 8.0 s)` |
+
+On release the current face lingers for its level's linger time, then idle
+resumes: `Soothing released: euphoric after 10.5 s (lingers 7.5 s)`.
+
+> **Hold soothing never sleeps**, no matter how long you hold (10 s, 30 s, …).
+> The old 20 s cute loop is gone. Sleep now requires the explicit combo below.
+
+### 3.4 Sleep combo — double tap, then hold the third press 10 s
+
+1. Double tap (two quick taps within the normal window).
+2. Press again **immediately** — the third press must start within **380 ms**
+   of the second tap's release.
+3. **Keep holding** that third press:
+   - after **0.35 s** the OLED shows `sleepy` and logs
+     `Sleep armed - keep holding 9.6 s for sleep (release cancels)`
+   - keep holding until **10 s total** → OLED sleeps, logs
+     `Sleep: double-tap + hold 10 s - forced sleep` and
+     `Sleeping (double-tap + hold 10s)`
+   - release **before 10 s** → sleep is cancelled, logs
+     `Sleep cancelled - released after X s (need 10 s)` and the face returns to idle
+4. A **quick third press** (released in under 0.35 s) is not a sleep attempt —
+   it still counts as a normal **triple tap** (next expression).
+
+Sleep is only entered by this combo, by 2 minutes of inactivity, or by the CLI
+`sleep` command. Petting, rapid tapping and hold soothing never put it to sleep.
+
+### 3.5 Gesture summary
 
 | Gesture | How | What happens | Serial log |
 |---|---|---|---|
 | **Single tap** | 1 tap, wait ~0.32 s | Toggles **face ↔ info screen** (returning to face shows a smile boop) | `Taps: x1, avg gap 0 ms`, `Single tap - info screen` / `Single tap - face (boop)` |
 | **Double tap** | 2 taps, next press within ~320 ms | Love reaction (random of love / kiss / wink / cute / shy) for 4 s, back to face screen | `Taps: x2, avg gap … ms`, `Double tap - love reaction` |
-| **Triple tap** | 3 taps, each next press within ~380 ms | Shows the **next expression** and holds it (steps through all 33) | `Taps: x3 ...`, `Expression: <name> (n/33) [next]` |
-| **Gentle pats** | 4–5 taps, avg gap ≥ 215 ms | Cute reaction for 3 s | `Taps: x4/x5 ...`, `Gentle pats - cute` |
-| **Petting / purr** | 6 or more taps, about **220–350 ms apart** (avg gap ≥ 215 ms) | Love reaction with floating hearts for 5 s, bond grows | `Taps: x6+ ...`, `Petting - purr (hearts)` |
-| **Rapid mashing** | 4–7 fast taps, **avg gap < 215 ms** (about 5 taps/sec or faster) | Angry face for 2.5 s | `Taps: x4–7, avg gap < 215 ms`, `Rapid taps - annoyed (angry)` |
-| **Angry mashing** | 8+ fast taps, avg gap < 215 ms | Furious face with steam for 3.5 s | `Rapid taps - annoyed (furious)` |
-| **Long press** | Hold **0.7 s**, then release | 20 s **cute loop**: cute → wink → love → happy → cute → mischief → excited → love, swapping every ~1.1 s | `Long press - cute expression loop (20 s)`, later `Cute loop finished` |
-| **Hold 10 s** | Keep holding past 10 s | Forces OLED **sleep** (cute loop starts at 0.7 s, sleep wins at 10 s) | `Hold 10s - forced sleep`, `Sleeping (hold 10s)` |
+| **Triple tap** | 3 quick taps, each next press within ~380 ms, third released in under 0.35 s | Shows the **next expression** and holds it (steps through all 37) | `Taps: x3 ...`, `Expression: <name> (n/37) [next]` |
+| **Fast tapping** | 4+ taps, avg gap **< 215 ms** | Live escalation: 4 `angry` → 8 `furious` → 12 `enraged` → 16+ `livid` (see 3.1) | `Taps: x4, avg gap … ms -> live rapid (reacting now)`, `Live rapid x4 - angry! ...`, `Escalated xN ...` |
+| **Calm tapping / petting** | 4+ taps, avg gap **≥ 215 ms** | Live escalation: 4 `cute` → 6 `love` → 10 `bliss` → 15+ `euphoric` (see 3.2) | `Taps: x4, avg gap … ms -> live calm (reacting now)`, `Live calm x4 - gentle pats (cute)! ...`, `Escalated xN ...` |
+| **Hold soothing** | Hold **0.7 s+**, any length | `cute` at 0.7 s → `love` at 2.5 s → `bliss` at 5 s → `euphoric` at 8 s; lingers 3 / 4.5 / 6 / 7.5 s after release; never sleeps (see 3.3) | `Long press - soothing: cute ...`, `Soothing escalated L2/L3/L4 ...`, `Soothing released: ...` |
+| **Sleep combo** | Double tap, then press + hold the third press **10 s** | 0.35 s: `sleepy` (armed); 10 s: OLED sleep; release early cancels (see 3.4) | `Sleep armed - keep holding …`, `Sleeping (double-tap + hold 10s)`, `Sleep: double-tap + hold 10 s - forced sleep`, or `Sleep cancelled - released after …` |
 | **Wake tap** | Tap while display is asleep | Wakes the board, shows the `waking` stretch pose briefly; this tap is **consumed** (no screen toggle, no gesture) | `Touched - woke from sleep` |
 | **Night mode tap** | Tap while the dim night screen is showing | Exits night mode (contrast back to normal, face returns); this tap is **consumed** | `Night wake - night screen dismissed`, `Night mode off` |
 
 **Tips for getting the gestures right:**
-- For multi-tap gestures, the next finger-down must happen before the silence
-  window expires (320 ms after tap 1, 380 ms after tap 2+). Each tap itself can
-  be as short as you like.
-- *Petting*: tap rhythm like slow typing (~3–4 taps per second, 6+ taps;
-  average gap must stay **≥ 215 ms**).
-- *Rapid / annoyed*: tap faster (~5 taps per second, 4+ taps; average gap must
-  be **< 215 ms**). The fastest setting that reliably works for most people is
-  about 0.2 s between taps (like a fast double-tap repeated 4+ times).
-- *Furious*: keep that fast pace for 8+ taps.
-- If you pause too long in the middle, the earlier taps resolve as their own
+- For single/double/triple taps, the next finger-down must happen before the
+  silence window expires (320 ms after tap 1, 380 ms after tap 2). Each tap
+  itself can be as short as you like.
+- *Calm tapping (cute → love → bliss → euphoric)*: tap like slow typing, about
+  **3 taps per second** (~250–320 ms between taps, 4+ taps; average gap must
+  stay **≥ 215 ms**). Keep tapping without a 1.5 s pause to escalate.
+- *Fast tapping (angry → furious → enraged → livid)*: tap faster, about
+  **5+ taps per second** (~170–200 ms between taps; average gap must be
+  **< 215 ms**). Start from idle: taps 1–3 just build the streak (you may see
+  info/love/next-expression after a pause, but if you keep tapping the 4th tap
+  takes over live), tap 4 = angry, 8 = furious, 12 = enraged, 16 = livid.
+- If you pause longer than 1.5 s mid-streak, the live streak ends (the current
+  reaction still lingers) and the next tap starts a fresh count.
+- If you pause too long during taps 1–3, the earlier taps resolve as their own
   gesture (e.g. 2 taps + pause = double tap).
-- For the 10 s sleep in a test: hold down continuously through the cute loop —
-  don't lift at 0.7 s.
-- The logs now always show the real tap count (e.g. `Taps: x2, avg gap 180 ms`),
+- For **hold soothing**, just press and keep holding; watch it climb from cute
+  to euphoric at 2.5 / 5 / 8 s. You can lift at any time — it lingers, never sleeps.
+- For the **sleep combo**: double tap, then press down again right away and
+  hold. You should see `sleepy` after ~0.35 s. If you let go before 10 s it
+  cancels. A quick third tap gives triple tap instead.
+- The logs always show the real tap count (e.g. `Taps: x2, avg gap 180 ms`),
   never `x0`. An empty sequence can never trigger a reaction.
-- The average gap in `Taps: ...` is measured between finger releases. For fast
-  tapping, use `Taps: x5, avg gap 200 ms` as a target.
+- The average gap is measured between finger releases. Use
+  `Taps: x5, avg gap 200 ms` (fast) or `Taps: x6, avg gap 240 ms` (calm) as targets.
 
 **Check touch input and reactions:**
 1. Send `touch` → shows `pin=`, `down=`, `pending=`, `taps=`, `ring=`, `irq=`,
-   `dropped=`, `skipped=`, `lastGesture=` and `lastTapLen=`.
+   `dropped=`, `skipped=`, then `lastGesture=`, `lastTapLen=`, and a live line
+   `touch: live=none x0 lvl=0 sleepCand=0 sleepArmed=0 sootheLvl=0` (during a
+   streak: `live=rapid x8 lvl=2` or `live=calm x10 lvl=3`, etc.).
 2. Tap the pad once and send `touch` again → `irq` should have increased by 2
    (press + release), `lastTapLen` should be ~50–200 ms, and `lastGesture=single`
    after ~0.32 s. If `irq` stays 0 when you touch, the TTP223 output is not
    reaching GPIO4 (check wiring/power).
 3. Use `sim <gesture>` to test the gesture logic without the pad (it wakes the
-   board and exits night mode first):
+   board and exits night mode first). Wait for the previous sim to finish
+   (about 2 s for tap streaks, ~11 s for `soothe`/`sleep`) before sending the next:
    - `sim tap` → single tap: info screen, `Taps: x1`
    - `sim double` → love reaction, `Taps: x2`
    - `sim triple` → next expression, `Taps: x3`
-   - `sim pats` → cute, `Taps: x4`
-   - `sim pet` → hearts, `Taps: x6, avg gap 240 ms`
-   - `sim rapid` → angry, `Taps: x5, avg gap 200 ms`
-   - `sim furious` → furious, `Taps: x8, avg gap 190 ms`
-   - `sim long` → cute loop after 0.7 s
-   - `sim sleep` → cute loop at 0.7 s, then sleep at 10 s
+   - `sim pats` → live calm x4 → `cute` (3000 ms), no further levels
+   - `sim pet` → live calm x4 `cute` → x6 `love` (4500 ms)
+   - `sim bliss` → x4 `cute` → x6 `love` → x10 `bliss` (5500 ms)
+   - `sim euphoric` → x4 → x6 → x10 → x15 `euphoric` (6500 ms, max)
+   - `sim rapid` → live rapid x4 `angry` (2500 ms), streak ends at x5
+   - `sim furious` → x4 `angry` → x8 `furious` (3500 ms)
+   - `sim enraged` → x4 → x8 → x12 `enraged` (4800 ms)
+   - `sim livid` → x4 → x8 → x12 → x16 `livid` (6500 ms, max)
+   - `sim long` → 0.9 s hold: `cute` at 0.7 s, released 0.9 s, lingers 3.0 s
+   - `sim soothe` → 10.5 s hold: `cute` → `love` (2.5 s) → `bliss` (5 s) →
+     `euphoric` (8 s), stays awake past 10 s, lingers 7.5 s after release
+   - `sim cancel` → double tap + third press held 1.5 s then release:
+     `Sleep armed - keep holding …` then `Sleep cancelled - released after 1.5 s`
+   - `sim sleep` → double tap + third press held 10.2 s: arms at ~0.35 s,
+     sleeps at 10 s (`Sleeping (double-tap + hold 10s)`); release is consumed
+     because the board is already asleep — send `wake` or tap the pad to wake
+
+   `sim` prints `Sim: queued N tap(s), M ms apart` and, for each command, a
+   matching `Sim: …` description line. During `soothe`, `touch`/`info` at ~9 s
+   should show `sootheLvl=4`, `pose=euphoric`, `sleeping=0`, `down=1`.
 
 **Note:** the physical pad is single-zone, so gestures are distinguished by
 count and rhythm; there are no separate head/belly zones.
@@ -227,16 +330,32 @@ count and rhythm; there are no separate head/belly zones.
 | Single tap | +2 | — | +1 |
 | Double tap | +5 | +2 | +2 |
 | Triple tap | +2 | — | +3 |
-| Gentle pats (4–5) | +3 | +2 | +n |
-| Petting (6+, calm) | +6 | +3 | +n |
-| Rapid mashing | −4 | — | +n |
-| Long press (cute loop) | +4 | +1 | +1 |
+| Calm streak x4 (gentle pats, cute) | +3 | +2 | counted per tap |
+| Calm streak x6 (petting, love) | +3 | +1 | +1 per tap |
+| Calm streak x10 (bliss) | +2 | +1 | +1 per tap |
+| Calm streak x15 (euphoric) | +2 | +1 | +1 per tap |
+| Fast streak x4 (angry) | −3 | — | +1 per tap |
+| Fast streak x8 (furious) | −4 | — | +1 per tap |
+| Fast streak x12 (enraged) | −5 | — | +1 per tap |
+| Fast streak x16 (livid) | −6 | — | +1 per tap |
+| Hold soothing start (0.7 s, cute) | +3 | +1 | +1 |
+| Hold soothing L2 (2.5 s, love) | +2 | +1 | — |
+| Hold soothing L3 (5 s, bliss) | +2 | +1 | — |
+| Hold soothing L4 (8 s, euphoric) | +2 | +1 | — |
+
+Mood and bond changes are applied at each escalation step (the x4 step counts
+as the first step of the streak). Sleeping, single and triple taps also add to
+the touch counter as before.
 
 **Test it:**
 1. Send `reset` → `Reset: mood=70 bond=5 touches=0`.
-2. Pet the pad (6+ calm taps) → `stats` shows mood +6, bond +3, touches +6.
-3. Mash it (8+ fast taps) → `stats` shows mood −4 and the same bond.
-4. Single tap to the info screen → badge shows the new `M… B…` values.
+2. Pet the pad with 6 calm taps (~240 ms apart) → `stats` shows mood +6
+   (+3 pats +3 petting), bond +3 (+2 +1), touches +6.
+3. Mash it with 8 fast taps (avg gap < 215 ms) → `stats` shows mood −7
+   (−3 angry, −4 furious) and the same bond.
+4. Mash 16 fast taps → mood −18 total (−3, −4, −5, −6) and face `livid`.
+5. Hold the pad ~10.5 s → mood +9 (+3 start, +2 × 3 escalations), bond +4, touches +1.
+6. Single tap to the info screen → badge shows the new `M… B…` values.
 
 **Manual overrides (clamped 0–100, saved immediately):**
 - `mood 30`, `mood 90`, `bond 50` …
@@ -288,7 +407,11 @@ count and rhythm; there are no separate head/belly zones.
 **Sleep / wake manual tests:**
 - `sleep` → screen goes dark immediately, log `Sleeping (CLI)`.
 - `wake` → wakes, stretch pose; log `Woke (CLI)`.
-- Touch tests: hold 10 s → forced sleep; tap → wake (consumed).
+- Touch tests: **double tap, then press and hold the third press 10 s** →
+  `sleepy` at 0.35 s, forced sleep at 10 s (`Sleeping (double-tap + hold 10s)`);
+  releasing early cancels (`Sleep cancelled - released after …`). A plain long
+  hold only soothes (cute → love → bliss → euphoric) and never sleeps.
+  Tap → wake (consumed).
 
 ---
 
@@ -404,14 +527,14 @@ Type `help` any time for the built-in list.
 | Command | Description |
 |---|---|
 | `help` | List all serial commands |
-| `list` | List all 33 expressions with numbers |
-| `show <n\|name>` | Hold an expression (number or name, e.g. `show 6`, `show love`, `show heart`). A bare number like `6` also works |
+| `list` | List all 37 expressions with numbers |
+| `show <n\|name>` | Hold an expression (number or name, e.g. `show 6`, `show love`, `show heart`). A bare number like `6` also works; new faces are `33`–`36` (`enraged`, `livid`, `bliss`, `euphoric`) |
 | `next` | Next expression (wraps around) |
 | `face` / `auto` | Resume autonomous idle mode |
-| `info` | Runtime state: screen, sleeping, pose, blink, gaze, mood, bond, event, weather, WiFi, touch summary |
+| `info` | Runtime state: screen, sleeping, pose, blink, gaze, mood, bond, event, weather, WiFi, touch summary, and a `live=… xN lvl=N sleepCand=… sleepArmed=… sootheLvl=…` line |
 | `stats` | `mood`, `bond`, `touches`, `lastSeen` |
-| `touch` | Touch diagnostics: pin level, pending taps, queue, IRQ count, dropped edges, last gesture, last tap length |
-| `sim <tap\|double\|triple\|pats\|pet\|rapid\|furious\|long\|sleep>` | Test gesture logic over serial without the pad (uses the same interrupt-event queue) |
+| `touch` | Touch diagnostics: pin level, pending taps, queue, IRQ count, dropped edges, last gesture, last tap length, plus the live-streak/sleep/soothe line |
+| `sim <gesture>` | Test gesture logic over serial without the pad (uses the same interrupt-event queue). See the list in section 3.5: `tap`, `double`, `triple`, `pats`, `pet`, `bliss`, `euphoric`, `rapid`, `furious`, `enraged`, `livid`, `long`, `soothe`, `cancel`, `sleep` |
 | `mood <0-100>` | Set mood (saved immediately) |
 | `bond <0-100>` | Set bond (saved immediately) |
 | `weather` | Fetch weather now and play the 6 s reaction |
@@ -423,8 +546,10 @@ Type `help` any time for the built-in list.
 
 Aliases accepted for `show`: `heart`/`hearteyes`/`inlove` (love),
 `knockedout`/`dead`/`xeyes` (ko), `sideeye` (suspicious), `queasy`/`sweat`
-(sick), `mad` (angry), `naughty` (mischief), `sleeping` (asleep). Names are
-case-insensitive and ignore spaces/underscores.
+(sick), `mad` (angry), `rage`/`fuming` (enraged), `seething`/`berserk` (livid),
+`blissful`/`content` (bliss), `euphoria`/`ecstatic`/`overjoyed` (euphoric),
+`naughty` (mischief), `sleeping` (asleep). Names are case-insensitive and
+ignore spaces/underscores.
 
 ---
 
@@ -440,18 +565,46 @@ Event: Christmas
 Weather updated: 25.0 C, code 0 (Clear)
 Reaction: happy (6000 ms)
 Weather reaction: happy + Clear icon, 25 C
-Expression: love (6/33) [show]
+Expression: love (6/37) [show]
+Expression: enraged (33/37) [show]
+Expression: livid (34/37) [show]
+Expression: bliss (35/37) [show]
+Expression: euphoric (36/37) [show]
 Taps: x2, avg gap 180 ms
 Single tap - info screen
 Single tap - face (boop)
 Double tap - love reaction
-Petting - purr (hearts)
-Rapid taps - annoyed (angry|furious)
-Gentle pats - cute
-Long press - cute expression loop (20 s)
-Cute loop finished
-Hold 10s - forced sleep
-Sleeping (hold 10s)
+Taps: x3, avg gap 180 ms
+Expression: happy (2/37) [next]
+Taps: x4, avg gap 200 ms -> live rapid (reacting now)
+Reaction: angry (2500 ms)
+Live rapid x4 - angry! keep tapping: x8 furious, x12 enraged, x16 livid
+Reaction: furious (3500 ms)
+Escalated x8 - FURIOUS! keep tapping: x12 enraged, x16 livid
+Reaction: enraged (4800 ms)
+Escalated x12 - ENRAGED! keep tapping: x16 livid
+Reaction: livid (6500 ms)
+Escalated x16 - LIVID!! (max anger)
+Live rapid ended at x16 (last level livid)
+Taps: x4, avg gap 240 ms -> live calm (reacting now)
+Reaction: cute (3000 ms)
+Live calm x4 - gentle pats (cute)! keep tapping: x6 love, x10 bliss, x15 euphoric
+Reaction: love (4500 ms)
+Escalated x6 - petting (love, hearts)! keep tapping: x10 bliss, x15 euphoric
+Reaction: bliss (5500 ms)
+Escalated x10 - bliss! keep tapping: x15 euphoric
+Reaction: euphoric (6500 ms)
+Escalated x15 - EUPHORIC!! (max soothing)
+Live calm ended at x15 (last level euphoric)
+Long press - soothing: cute (hold 2.5 s love, 5 s bliss, 8 s euphoric)
+Soothing escalated L2 - love (held 2.5 s)
+Soothing escalated L3 - bliss (held 5.0 s)
+Soothing escalated L4 - euphoric (held 8.0 s)
+Soothing released: euphoric after 10.5 s (lingers 7.5 s)
+Sleep armed - keep holding 9.6 s for sleep (release cancels)
+Sleep cancelled - released after 1.5 s (need 10 s)
+Sleeping (double-tap + hold 10s)
+Sleep: double-tap + hold 10 s - forced sleep
 Sleeping (inactivity 2min)
 Touched - woke from sleep
 Night mode on (idle at night)
@@ -460,11 +613,15 @@ Night mode off
 Night wake - night screen dismissed
 Mood decay -> N
 Sim: queued 2 tap(s), 180 ms apart
-Sim: long press (held 900 ms)
-Sim: hold 10 s (long press then sleep)
+Sim: long press (held 0.9 s -> cute soothing, then lingers)
+Sim: hold 10.5 s (cute -> love -> bliss -> euphoric; stays soothing past 10 s, never sleeps)
+Sim: double tap + hold third press 1.5 s then release (sleep cancelled)
+Sim: double tap + hold third press 10.2 s (sleeps at 10 s; send wake or tap to wake)
 touch: pin=0 down=0 pending=0 taps=0 ring=0 irq=14 dropped=0 skipped=2
 touch: lastGesture=double (1 s ago) lastTapLen=87 ms
+touch: live=none x0 lvl=0 sleepCand=0 sleepArmed=0 sootheLvl=0
 info: touch down=0 pending=0 taps=0 last=double irq=14 dropped=0
+info: live=none x0 lvl=0 sleepCand=0 sleepArmed=0 sootheLvl=0
 ```
 
 ---
@@ -479,10 +636,15 @@ info: touch down=0 pending=0 taps=0 last=double irq=14 dropped=0
 | Every touch gives "Gentle pats - cute" / `Taps: x0` | Fixed: the real tap count is now passed to the gesture handler; re-flash the latest firmware |
 | No reaction to touch, `touch` shows `irq=0` | Hardware path: check TTP223 VCC/GND/OUT to GPIO4 and that OUT goes HIGH when touched. Use `sim double` / `sim pet` to confirm firmware reactions |
 | `sim` says it is ignored | Wait for queued simulated taps to finish (about 2 s) or release the pad if it is being held |
-| `dropped=` increases in `touch` | Touch events overflowed the 32-event queue (only likely during a long network stall with constant tapping); release for a moment and retry |
-| Petting becomes angry (or vice versa) | Calm taps need avg gap ≥ 215 ms; rapid mashing needs avg gap < 215 ms. Check the `Taps: xN, avg gap Y ms` log line |
-| Cannot get angry at all | Target `avg gap < 215 ms`: 4+ taps at about 0.2 s between taps (fast double-tap pace repeated). `sim rapid` proves the angry face works; `show angry` holds it directly |
-| Hold 10 s only starts cute loop | Keep holding without lifting through 10 s |
+| `dropped=` increases in `touch` | Touch events overflowed the 64-event queue (only likely during a long network stall with constant tapping); release for a moment and retry |
+| Calm petting becomes angry (or vice versa) | Calm taps need avg gap ≥ 215 ms; fast tapping needs avg gap < 215 ms. Check the `Taps: x4, avg gap Y ms -> live rapid/calm` log line |
+| Cannot get angry at all | Target `avg gap < 215 ms`: 4+ taps at about 0.17–0.20 s between taps. The reaction only starts on the 4th tap. `sim rapid` proves the angry face works; `show angry` holds it directly |
+| Anger stops at `angry` or `furious` | Escalation is live and needs a continuous fast streak: 4 = angry, 8 = furious, 12 = enraged, 16 = livid. A pause over 1.5 s ends the streak (`Live rapid ended at xN`) and the next tap starts over |
+| Calm petting never reaches `bliss`/`euphoric` | Keep tapping without a pause: 4 = cute, 6 = love, 10 = bliss, 15 = euphoric. A pause over 1.5 s ends the streak |
+| Holding longer never sleeps (old cute loop gone) | Expected: hold soothing escalates cute (0.7 s) → love (2.5 s) → bliss (5 s) → euphoric (8 s) and never sleeps. Sleep needs the combo: double tap, then press and hold the third press 10 s |
+| Sleep combo does nothing / becomes triple tap | The third press must start within 380 ms of the second tap release and be held past 0.35 s (`sleepy` appears, log `Sleep armed`). Release before 10 s cancels. A quick third tap (< 0.35 s) is a triple tap |
+| `sim sleep` ends with the board asleep and no further replies | Expected — it sleeps at 10 s; send `wake` or tap the pad |
+| `sim` ignored | A previous `sim` is still running (see `touch`: `down=1`, `live=rapid/calm`, `sleepArmed=1`), or the pad is physically held. Wait for it to finish (about 1–2 s for streaks, ~11 s for `soothe`/`sleep`) and retry |
 | `Unknown command '0'` | Fixed: a bare expression number like `0` or `6` now selects that expression; you can also use `show 0` |
 | Night screen appears after 20 s idle | Expected between 22:00 and 06:00; tap once to dismiss, or use `night off` / `show` / `face` |
 | Board seems dead after 2 minutes | OLED is asleep — tap the pad or send `wake` over serial |
@@ -495,20 +657,28 @@ info: touch down=0 pending=0 taps=0 last=double irq=14 dropped=0
 ## 12. Feature checklist
 
 - [ ] Boot logs: WiFi, NTP, weather, `Event: Christmas`
-- [ ] All 33 expressions via `list` + `show` (or triple tap)
+- [ ] All 37 expressions via `list` + `show` (or triple tap), including `enraged` (33), `livid` (34), `bliss` (35), `euphoric` (36)
+- [ ] New animations: `enraged` flames/steam/shake, `livid` bolts/jagged maw/invert flash, `bliss` drifting hearts/sparkles, `euphoric` bouncing hearts
 - [ ] Blink-hide transition on every pose change
 - [ ] Idle blinks, double blinks, saccades, micro-bob, weighted picks
 - [ ] Mood pools: `mood 15` vs `mood 90` + `face`
 - [ ] Boot log: `Touch: interrupt ready on GPIO4 ...`
-- [ ] `touch` before/after a real tap: `irq` increases and `lastTapLen` is sane
-- [ ] `sim tap/double/triple/pats/pet/rapid/furious/long/sleep` all produce the right log + reaction
+- [ ] `touch` before/after a real tap: `irq` increases, `lastTapLen` is sane, `live=`/`sootheLvl=` line updates
+- [ ] `sim tap/double/triple` still work as before
+- [ ] `sim pats/pet/bliss/euphoric`: calm live escalation 4/6/10/15
+- [ ] `sim rapid/furious/enraged/livid`: anger live escalation 4/8/12/16
+- [ ] `sim long` (0.9 s): cute soothing, lingers 3 s
+- [ ] `sim soothe` (10.5 s): cute → love → bliss → euphoric, never sleeps, lingers 7.5 s
+- [ ] `sim cancel`: armed `sleepy`, then cancelled on release at 1.5 s
+- [ ] `sim sleep`: armed `sleepy` at ~0.35 s, sleeps at 10 s (`Sleeping (double-tap + hold 10s)`)
 - [ ] Bare number (e.g. `6`) selects an expression
 - [ ] Single tap: info ↔ face; info shows `M… B…` badge and clock/date/weather
 - [ ] Double tap: love reaction
-- [ ] Triple tap: next expression
-- [ ] Gentle pats, petting (hearts), rapid mashing (angry), furious mashing
-- [ ] Long press 0.7 s: 20 s cute loop
-- [ ] Hold 10 s: forced sleep
+- [ ] Triple tap: next expression (quick third tap < 0.35 s)
+- [ ] Real-pad calm tapping: 4 cute → 6 love → 10 bliss → 15 euphoric while tapping
+- [ ] Real-pad fast tapping: 4 angry → 8 furious → 12 enraged → 16 livid while tapping
+- [ ] Real-pad hold: 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric, lingers after release, never sleeps
+- [ ] Real-pad sleep combo: double tap + immediate third press; `sleepy` at ~0.35 s; 10 s → sleep; early release cancels
 - [ ] Wake tap: waking pose, tap consumed
 - [ ] Persistence: set mood/bond, reboot, `State loaded` matches
 - [ ] `reset` restores defaults

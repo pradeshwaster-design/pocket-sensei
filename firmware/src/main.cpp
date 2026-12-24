@@ -7,12 +7,14 @@
 //   Touch : TTP223 (momentary, active HIGH, A/B open) -> GPIO4
 //
 // Phase 1 features:
-//   - FaceEngine with 33 vector expressions + blink-hide transitions
+//   - FaceEngine with 37 vector expressions + blink-hide transitions
 //   - Idle life: autoblinks, saccades, micro-bob, weighted mood picks,
 //     circadian rhythm (sleepy nights, lively mornings, calm evenings)
 //   - Touch gestures: interrupt-driven (no taps missed), single / double /
-//     triple / rapid taps / petting / 0.7 s long press (cute loop) /
-//     10 s hold (sleep)
+//     triple; live-escalating rapid taps (4 angry -> 8 furious -> 12 enraged
+//     -> 16 livid) and calm petting (4 cute -> 6 love -> 10 bliss ->
+//     15 euphoric); hold-duration soothing (0.7 s cute -> 2.5 s love ->
+//     5 s bliss -> 8 s euphoric); double tap + 10 s third-press hold = sleep
 //   - Mood + bond + touch counter persisted in NVS with offline decay
 //   - Night mode (dim moon+stars+clock screen after 20 s idle, 22:00-06:00)
 //   - Special-date overlays (Christmas, New Year, Friday, Monday)
@@ -56,19 +58,22 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(
 const unsigned long FRAME_MS_FACE      = 40;     // 25 fps
 const unsigned long FRAME_MS_INFO      = 250;
 const unsigned long FRAME_MS_NIGHT     = 150;
-const unsigned long LONG_PRESS_MS      = 700;
-const unsigned long HOLD_SLEEP_MS      = 10000;  // 10 s continuous hold -> OLED sleep
+const unsigned long LONG_PRESS_MS      = 700;    // hold this long -> begin hold soothing (cute)
+const unsigned long HOLD_SLEEP_MS      = 10000;  // double tap + hold third press this long -> sleep
+const unsigned long SLEEP_ARM_MS       = 350;    // third press after double tap held this long = sleep attempt
+const unsigned long SOOTH_L2_MS        = 2500;   // held soothing escalates: love
+const unsigned long SOOTH_L3_MS        = 5000;   // bliss
+const unsigned long SOOTH_L4_MS        = 8000;   // euphoric
+const unsigned long LIVE_END_MS        = 1500;   // pause that ends live tap escalation while tapping
 const unsigned long SLEEP_TIME         = 120000; // 2 min inactivity -> OLED off
 const unsigned long NIGHT_IDLE_MS      = 20000;  // 20 s idle at night -> night screen
 const unsigned long WEATHER_INTERVAL   = 900000; // 15 min
 const unsigned long WIFI_RETRY_INTERVAL = 30000;
 const unsigned long TAP_FIRST_GAP_MS   = 320;    // silence after 1 tap -> resolves faster
-const unsigned long TAP_GAP_MS         = 380;    // silence after 2+ taps (triple/petting)
-const unsigned long TAP_RAPID_MS       = 215;    // avg release gap below 215 ms (~5 taps/sec) = rapid mashing
+const unsigned long TAP_GAP_MS         = 380;    // silence after 2+ taps (triple/sleep combo)
+const unsigned long TAP_RAPID_MS       = 215;    // avg release gap below 215 ms (~5 taps/sec) = rapid tapping
 const unsigned long TOUCH_DEBOUNCE_US  = 8000;   // 8 ms edge debounce in the ISR
 const unsigned long SIM_TAP_LEN_MS     = 35;     // simulated finger-down duration
-const unsigned long CUTE_LOOP_MS       = 20000;
-const unsigned long CUTE_STEP_MS       = 1100;
 const unsigned long WEATHER_REACTION_MS = 6000;
 const unsigned long BLINK_CLOSE_MS     = 70;
 const unsigned long BLINK_OPEN_MS      = 130;
@@ -92,7 +97,7 @@ struct TouchEvent {
   uint32_t ms;
   uint8_t pressed;
 };
-const uint8_t TOUCH_RING_SIZE = 32;
+const uint8_t TOUCH_RING_SIZE = 64;
 volatile TouchEvent touchRing[TOUCH_RING_SIZE];
 volatile uint8_t touchHead = 0, touchTail = 0;
 volatile uint32_t touchIrqCount = 0, touchEdgeSkips = 0, touchDrops = 0;
@@ -109,6 +114,19 @@ uint32_t firstTapAt = 0, lastTapAt = 0, tapResolveAt = 0;
 bool tapPending = false;
 const char* lastGesture = "none";
 uint32_t lastGestureAt = 0;
+
+// live tap escalation: reaction updates on every tap instead of waiting for silence
+enum LiveKind : uint8_t { LIVE_NONE = 0, LIVE_RAPID = 1, LIVE_CALM = 2 };
+LiveKind liveMode = LIVE_NONE;
+int liveTaps = 0, liveLevel = 0;
+uint32_t liveEndAt = 0;
+
+// sleep combo: double tap, then press + hold the third press for 10 s
+bool sleepCandidate = false;   // third press is down inside the double-tap window
+bool sleepArmed = false;       // held past SLEEP_ARM_MS, showing SLEEPY
+
+// hold-duration soothing level (1 cute .. 4 euphoric), kept for the linger log
+int holdSoothingLevel = 0;
 
 // ===== touch interrupt + ISR -> loop event ring (single core) =====
 void IRAM_ATTR touchISR() {
@@ -177,6 +195,7 @@ uint8_t touchQueueUsed() {
 void handleResolvedTaps(int n);
 void flushPendingTaps();
 void triggerLongPress(uint32_t ts);
+void endLiveMode(bool logIt);
 
 // animation
 Expression pose = EXPR_SMILE;
@@ -192,15 +211,8 @@ unsigned long nextSaccadeAt = 0;
 unsigned long nextIdleAt = 0;
 bool holdForever = false;
 unsigned long holdUntil = 0;
-unsigned long cuteUntil = 0, cuteStart = 0, cuteStepAt = 0;
-int cuteIdx = 0;
 unsigned long reactionUntil = 0;
 unsigned long weatherOverlayUntil = 0;
-
-const Expression kCuteSeq[8] = {
-  EXPR_CUTE, EXPR_WINK, EXPR_LOVE, EXPR_HAPPY,
-  EXPR_CUTE, EXPR_MISCHIEF, EXPR_EXCITED, EXPR_LOVE
-};
 
 // mood / bond (NVS)
 int mood = 70;
@@ -387,27 +399,12 @@ void gazeTargetRandom() {
 void startReaction(Expression e, unsigned long ms) {
   unsigned long now = millis();
   holdForever = false;
-  cuteUntil = 0;
   weatherOverlayUntil = 0;
   weatherIcon = realWeatherIcon;
   reactionUntil = now + ms;
   holdUntil = reactionUntil;
   requestPose(e);
   Serial.printf("Reaction: %s (%lu ms)\n", expressionName(e), ms);
-}
-
-void startCuteLoop() {
-  unsigned long now = millis();
-  holdForever = false;
-  holdUntil = 0;
-  reactionUntil = 0;
-  weatherOverlayUntil = 0;
-  weatherIcon = realWeatherIcon;
-  cuteStart = now;
-  cuteUntil = now + CUTE_LOOP_MS;
-  cuteIdx = 0;
-  cuteStepAt = now;
-  requestPose(kCuteSeq[0]);
 }
 
 Expression pickIdlePose(unsigned long now) {
@@ -479,20 +476,8 @@ void updateAnimation(unsigned long now) {
   gazeX += (gazeTX - gazeX) * 0.35f;
   gazeY += (gazeTY - gazeY) * 0.35f;
 
-  // --- cute loop (single cycle, 20 s) ---
-  if (cuteUntil != 0) {
-    if (now >= cuteUntil) {
-      cuteUntil = 0;
-      Serial.println("Cute loop finished");
-    } else if (now - cuteStepAt >= CUTE_STEP_MS) {
-      cuteStepAt = now;
-      cuteIdx = (cuteIdx + 1) % 8;
-      requestPose(kCuteSeq[cuteIdx]);
-    }
-  }
-
   // --- autonomous idle poses ---
-  bool held = holdForever || now < holdUntil || cuteUntil != 0;
+  bool held = holdForever || now < holdUntil;
   if (!held && now >= nextIdleAt) {
     nextIdleAt = now + 2500 + (unsigned long)random(0, 3500);
     Expression next = pickIdlePose(now);
@@ -525,7 +510,13 @@ void enterSleep(const char* reason) {
   if (sleeping) return;
   sleeping = true;
   saveState(true);
-  cuteUntil = 0;
+  endLiveMode(false);
+  sleepCandidate = false;
+  sleepArmed = false;
+  holdSoothingLevel = 0;
+  longPressFired = false;
+  tapPending = false;
+  tapCount = 0;
   reactionUntil = 0;
   holdUntil = 0;
   nightScreen = false;
@@ -546,7 +537,10 @@ void wakeUp() {
   nightForced = false;
   // stretch awake: WAKING pose for a moment, then back to idle
   holdForever = false;
-  cuteUntil = 0;
+  endLiveMode(false);
+  sleepCandidate = false;
+  sleepArmed = false;
+  holdSoothingLevel = 0;
   blinkPhase = 0;
   hasPending = false;
   pose = EXPR_WAKING;
@@ -704,9 +698,9 @@ void drawFaceScreen(unsigned long now) {
 
   // micro-bob (livelier when laughing/excited, slow breathing while sleepy)
   float bobF = 1.0f * sinf((float)now / 1350.0f);
-  if (pose == EXPR_LAUGH || pose == EXPR_EXCITED) {
+  if (pose == EXPR_LAUGH || pose == EXPR_EXCITED || pose == EXPR_EUPHORIC) {
     bobF += 1.5f * fabsf(sinf((float)now / 180.0f));
-  } else if (pose == EXPR_ASLEEP || pose == EXPR_SLEEPY || pose == EXPR_ZEN) {
+  } else if (pose == EXPR_ASLEEP || pose == EXPR_SLEEPY || pose == EXPR_ZEN || pose == EXPR_BLISS) {
     bobF = 0.8f * sinf((float)now / 2600.0f);
   }
   ctx.bob = (int)lroundf(bobF);
@@ -745,12 +739,18 @@ void showExpression(Expression e, const char* source) {
   }
   holdForever = true;
   holdUntil = 0;
-  cuteUntil = 0;
   reactionUntil = 0;
   weatherOverlayUntil = 0;
   weatherIcon = realWeatherIcon;
   screenMode = SCREEN_FACE;
   lastActivity = now;
+  endLiveMode(false);
+  sleepCandidate = false;
+  sleepArmed = false;
+  holdSoothingLevel = 0;
+  longPressFired = false;
+  tapPending = false;
+  tapCount = 0;
   requestPose(e);
   Serial.printf("Expression: %s (%d/%d) [%s]\n",
                 expressionName(e), (int)e, (int)EXPR_COUNT, source);
@@ -773,12 +773,18 @@ void resumeAuto() {
   oled.setContrast(BRIGHT_NORMAL);
   holdForever = false;
   holdUntil = 0;
-  cuteUntil = 0;
   reactionUntil = 0;
   weatherOverlayUntil = 0;
   weatherIcon = realWeatherIcon;
   screenMode = SCREEN_FACE;
   lastActivity = now;
+  endLiveMode(false);
+  sleepCandidate = false;
+  sleepArmed = false;
+  holdSoothingLevel = 0;
+  longPressFired = false;
+  tapPending = false;
+  tapCount = 0;
   nextIdleAt = now + 600;
   nextSaccadeAt = now + 800;
   requestPose(EXPR_SMILE);
@@ -788,6 +794,173 @@ void resumeAuto() {
 void setLastGesture(const char* name) {
   lastGesture = name;
   lastGestureAt = (uint32_t)millis();
+}
+
+// ===== live tap escalation =====
+// Rapid tapping: 4 angry -> 8 furious -> 12 enraged -> 16 livid
+// Calm petting:   4 cute  -> 6 love    -> 10 bliss   -> 15 euphoric
+int rapidLevelFor(int n) { return n >= 16 ? 4 : (n >= 12 ? 3 : (n >= 8 ? 2 : 1)); }
+int calmLevelFor(int n)  { return n >= 15 ? 4 : (n >= 10 ? 3 : (n >= 6 ? 2 : 1)); }
+
+const Expression kRapidExpr[4]   = { EXPR_ANGRY, EXPR_FURIOUS, EXPR_ENRAGED, EXPR_LIVID };
+const unsigned long kRapidMs[4]  = { 2500, 3500, 4800, 6500 };
+const char* const kRapidName[4]  = { "angry", "furious", "enraged", "livid" };
+
+const Expression kCalmExpr[4]    = { EXPR_CUTE, EXPR_LOVE, EXPR_BLISS, EXPR_EUPHORIC };
+const unsigned long kCalmMs[4]   = { 3000, 4500, 5500, 6500 };
+const char* const kCalmGesture[4] = { "pats", "petting", "bliss", "euphoric" };
+
+void endLiveMode(bool logIt) {
+  if (liveMode == LIVE_NONE) return;
+  if (logIt) {
+    int idx = clampInt(liveLevel, 1, 4) - 1;
+    Serial.printf("Live %s ended at x%d (last level %s)\n",
+                  liveMode == LIVE_RAPID ? "rapid" : "calm", liveTaps,
+                  liveMode == LIVE_RAPID ? kRapidName[idx] : kCalmGesture[idx]);
+  }
+  liveMode = LIVE_NONE;
+  liveTaps = 0;
+  liveLevel = 0;
+  liveEndAt = 0;
+}
+
+void applyLiveLevel(int level) {
+  liveLevel = clampInt(level, 1, 4);
+  int idx = liveLevel - 1;
+  screenMode = SCREEN_FACE;
+  lastActivity = millis();
+  if (liveMode == LIVE_RAPID) {
+    startReaction(kRapidExpr[idx], kRapidMs[idx]);
+    setLastGesture(kRapidName[idx]);
+    if (liveLevel == 1) {
+      addMood(-3);
+      Serial.printf("Live rapid x%d - angry! keep tapping: x8 furious, x12 enraged, x16 livid\n", liveTaps);
+    } else if (liveLevel == 2) {
+      addMood(-4);
+      Serial.printf("Escalated x%d - FURIOUS! keep tapping: x12 enraged, x16 livid\n", liveTaps);
+    } else if (liveLevel == 3) {
+      addMood(-5);
+      Serial.printf("Escalated x%d - ENRAGED! keep tapping: x16 livid\n", liveTaps);
+    } else {
+      addMood(-6);
+      Serial.printf("Escalated x%d - LIVID!! (max anger)\n", liveTaps);
+    }
+  } else {
+    startReaction(kCalmExpr[idx], kCalmMs[idx]);
+    setLastGesture(kCalmGesture[idx]);
+    if (liveLevel == 1) {
+      addMood(3); addBond(2);
+      Serial.printf("Live calm x%d - gentle pats (cute)! keep tapping: x6 love, x10 bliss, x15 euphoric\n", liveTaps);
+    } else if (liveLevel == 2) {
+      addMood(3); addBond(1);
+      Serial.printf("Escalated x%d - petting (love, hearts)! keep tapping: x10 bliss, x15 euphoric\n", liveTaps);
+    } else if (liveLevel == 3) {
+      addMood(2); addBond(1);
+      Serial.printf("Escalated x%d - bliss! keep tapping: x15 euphoric\n", liveTaps);
+    } else {
+      addMood(2); addBond(1);
+      Serial.printf("Escalated x%d - EUPHORIC!! (max soothing)\n", liveTaps);
+    }
+  }
+  stateDirty = true;
+  saveState();
+}
+
+void enterLiveMode(LiveKind kind, int count, unsigned long avgGap) {
+  liveMode = kind;
+  liveTaps = count;
+  liveLevel = 0;
+  liveEndAt = lastTapAt + LIVE_END_MS;
+  tapPending = false;
+  tapCount = 0;
+  touches += (uint32_t)liveTaps;
+  stateDirty = true;
+  Serial.printf("Taps: x%d, avg gap %lu ms -> live %s (reacting now)\n",
+                liveTaps, avgGap, kind == LIVE_RAPID ? "rapid" : "calm");
+  applyLiveLevel(1);
+}
+
+// another tap arrived while live escalation is still active
+void liveTapContinue(uint32_t ts) {
+  liveTaps++;
+  liveEndAt = ts + LIVE_END_MS;
+  touches += 1;
+  stateDirty = true;
+  lastActivity = ts;
+  int want = (liveMode == LIVE_RAPID) ? rapidLevelFor(liveTaps) : calmLevelFor(liveTaps);
+  if (want > liveLevel) applyLiveLevel(want);
+  else saveState();
+}
+
+// ===== hold-duration soothing =====
+const Expression kSootheExpr[4]      = { EXPR_CUTE, EXPR_LOVE, EXPR_BLISS, EXPR_EUPHORIC };
+const unsigned long kSootheLingerMs[4] = { 3000, 4500, 6000, 7500 };
+const char* const kSootheName[4]     = { "cute", "love", "bliss", "euphoric" };
+const char* const kSootheGesture[4]  = { "soothe-cute", "soothe-love", "soothe-bliss", "soothe-euphoric" };
+
+int holdSoothingLevelFor(unsigned long held) {
+  if (held >= SOOTH_L4_MS) return 4;
+  if (held >= SOOTH_L3_MS) return 3;
+  if (held >= SOOTH_L2_MS) return 2;
+  return 1;
+}
+
+void applyHoldSoothingLevel(int lvl) {
+  lvl = clampInt(lvl, 1, 4);
+  holdSoothingLevel = lvl;
+  unsigned long now = millis();
+  holdForever = false;
+  reactionUntil = 0;
+  weatherOverlayUntil = 0;
+  weatherIcon = realWeatherIcon;
+  holdUntil = now + kSootheLingerMs[lvl - 1];   // refreshed while the finger stays down
+  requestPose(kSootheExpr[lvl - 1]);
+  setLastGesture(kSootheGesture[lvl - 1]);
+}
+
+void serviceHoldSoothing(unsigned long now, unsigned long held) {
+  if (!longPressFired) return;
+  int want = holdSoothingLevelFor(held);
+  if (want > holdSoothingLevel) {
+    applyHoldSoothingLevel(want);
+    addMood(2);
+    addBond(1);
+    stateDirty = true;
+    saveState();
+    Serial.printf("Soothing escalated L%d - %s (held %.1f s)\n",
+                  want, kSootheName[want - 1], (double)held / 1000.0);
+  }
+  if (holdSoothingLevel >= 1 && holdSoothingLevel <= 4)
+    holdUntil = now + kSootheLingerMs[holdSoothingLevel - 1];
+}
+
+void finishHoldSoothing(uint32_t ts, unsigned long held) {
+  int lvl = clampInt(holdSoothingLevel, 1, 4);
+  longPressFired = false;
+  holdUntil = ts + kSootheLingerMs[lvl - 1];
+  lastActivity = ts;
+  Serial.printf("Soothing released: %s after %.1f s (lingers %.1f s)\n",
+                kSootheName[lvl - 1], (double)held / 1000.0,
+                (double)kSootheLingerMs[lvl - 1] / 1000.0);
+}
+
+void triggerLongPress(uint32_t ts) {
+  if (longPressFired) return;
+  longPressFired = true;
+  if (tapPending) flushPendingTaps();   // resolve any taps made before this hold
+  sleepCandidate = false;
+  sleepArmed = false;
+  endLiveMode(false);
+  screenMode = SCREEN_FACE;
+  holdSoothingLevel = 0;
+  applyHoldSoothingLevel(1);
+  addMood(3);
+  addBond(1);
+  touches += 1;
+  stateDirty = true;
+  saveState();
+  lastActivity = ts;
+  Serial.println("Long press - soothing: cute (hold 2.5 s love, 5 s bliss, 8 s euphoric)");
 }
 
 void handleResolvedTaps(int n) {
@@ -800,7 +973,6 @@ void handleResolvedTaps(int n) {
     setLastGesture("single");
     holdForever = false;
     holdUntil = 0;
-    cuteUntil = 0;
     reactionUntil = 0;
     if (screenMode == SCREEN_FACE) {
       screenMode = SCREEN_INFO;
@@ -812,6 +984,7 @@ void handleResolvedTaps(int n) {
     }
     addMood(2);
     touches += 1;
+    stateDirty = true;
   } else if (n == 2) {
     // double tap: affection reaction
     setLastGesture("double");
@@ -822,39 +995,19 @@ void handleResolvedTaps(int n) {
     addMood(5);
     addBond(2);
     touches += 2;
+    stateDirty = true;
   } else if (n == 3) {
-    // triple tap: next expression (steps through all 33)
+    // triple tap: next expression (steps through all 37)
     setLastGesture("triple");
     addMood(2);
     touches += 3;
+    stateDirty = true;
     nextExpressionStep();
-  } else if (n >= 6 && avgGap >= TAP_RAPID_MS) {
-    // gentle petting streak: hearts + purr
-    setLastGesture("petting");
-    screenMode = SCREEN_FACE;
-    startReaction(EXPR_LOVE, 5000);
-    Serial.println("Petting - purr (hearts)");
-    addMood(6);
-    addBond(3);
-    touches += (uint32_t)n;
-  } else if (n >= 4 && avgGap < TAP_RAPID_MS) {
-    // rapid mashing: annoyed -> furious
-    bool furious = (n >= 8);
-    setLastGesture(furious ? "furious" : "angry");
-    screenMode = SCREEN_FACE;
-    startReaction(furious ? EXPR_FURIOUS : EXPR_ANGRY, furious ? 3500 : 2500);
-    Serial.printf("Rapid taps - annoyed (%s)\n", furious ? "furious" : "angry");
-    addMood(-4);
-    touches += (uint32_t)n;
   } else {
-    // 4-5 gentle pats
-    setLastGesture("pats");
-    screenMode = SCREEN_FACE;
-    startReaction(EXPR_CUTE, 3000);
-    Serial.println("Gentle pats - cute");
-    addMood(3);
-    addBond(2);
-    touches += (uint32_t)n;
+    // safety net: normally live mode takes over on the 4th tap
+    LiveKind kind = (avgGap < TAP_RAPID_MS) ? LIVE_RAPID : LIVE_CALM;
+    enterLiveMode(kind, n, avgGap);
+    return;
   }
   saveState();
 }
@@ -867,21 +1020,6 @@ void flushPendingTaps() {
   handleResolvedTaps(n);   // pass the count explicitly (old bug read 0 here)
 }
 
-void triggerLongPress(uint32_t ts) {
-  if (longPressFired) return;
-  longPressFired = true;
-  if (tapPending) flushPendingTaps();   // resolve any taps made before this hold
-  screenMode = SCREEN_FACE;
-  startCuteLoop();
-  addMood(4);
-  addBond(1);
-  touches += 1;
-  saveState();
-  lastActivity = ts;
-  setLastGesture("long");
-  Serial.println("Long press - cute expression loop (20 s)");
-}
-
 void onTouchPress(uint32_t ts) {
   // a previous tap sequence that timed out before this press resolves first
   if (tapPending && !touchDown && (int32_t)(ts - tapResolveAt) > 0) flushPendingTaps();
@@ -890,6 +1028,8 @@ void onTouchPress(uint32_t ts) {
   touchDownAt = ts;
   gestureConsumed = false;
   longPressFired = false;
+  sleepCandidate = false;
+  sleepArmed = false;
   lastActivity = ts;
 
   if (sleeping) {
@@ -906,6 +1046,12 @@ void onTouchPress(uint32_t ts) {
     Serial.println("Night wake - night screen dismissed");
     return;
   }
+
+  // double tap + immediate third press: holding that third press 10 s sleeps.
+  // A quick release (< SLEEP_ARM_MS) still counts as the third tap of a triple tap.
+  if (tapPending && tapCount == 2 && (int32_t)(ts - tapResolveAt) <= 0) {
+    sleepCandidate = true;
+  }
 }
 
 void onTouchRelease(uint32_t ts) {
@@ -918,22 +1064,72 @@ void onTouchRelease(uint32_t ts) {
     gestureConsumed = false;
     return;                      // consumed by wake / night exit
   }
-  if (duration >= HOLD_SLEEP_MS && !sleeping) {
-    // loop was blocked during the hold: catch the 10 s sleep now
+
+  // --- third press after a double tap: quick release = triple, hold = sleep ---
+  if (sleepCandidate) {
+    sleepCandidate = false;
+    if (duration < SLEEP_ARM_MS) {
+      if (tapPending && tapCount == 2) {
+        tapCount++;              // third tap of a triple tap
+        lastTapAt = ts;
+        tapResolveAt = ts + TAP_GAP_MS;
+        lastActivity = ts;
+      }
+      return;
+    }
     tapPending = false;
     tapCount = 0;
-    gestureConsumed = true;
-    setLastGesture("sleep");
-    enterSleep("hold 10s");
-    Serial.println("Hold 10s - forced sleep");
+    if (duration >= HOLD_SLEEP_MS) {
+      setLastGesture("sleep");
+      enterSleep("double-tap + hold 10s");
+      Serial.println("Sleep: double-tap + hold 10 s - forced sleep");
+    } else {
+      holdUntil = 0;
+      reactionUntil = 0;
+      nextIdleAt = ts + 500;
+      lastActivity = ts;
+      setLastGesture("sleep-cancel");
+      Serial.printf("Sleep cancelled - released after %.1f s (need 10 s)\n", (double)duration / 1000.0);
+    }
     return;
   }
-  if (longPressFired) return;    // long press already started the cute loop
-  if (duration >= LONG_PRESS_MS) {
-    triggerLongPress(ts);
+  if (sleepArmed) {
+    sleepArmed = false;
+    if (duration >= HOLD_SLEEP_MS) {
+      setLastGesture("sleep");
+      enterSleep("double-tap + hold 10s");
+      Serial.println("Sleep: double-tap + hold 10 s - forced sleep");
+    } else {
+      holdUntil = 0;
+      reactionUntil = 0;
+      nextIdleAt = ts + 500;
+      lastActivity = ts;
+      setLastGesture("sleep-cancel");
+      Serial.printf("Sleep cancelled - released after %.1f s (need 10 s)\n", (double)duration / 1000.0);
+    }
     return;
   }
 
+  // --- long-press soothing ---
+  if (longPressFired) {
+    finishHoldSoothing(ts, duration);
+    return;
+  }
+  if (duration >= LONG_PRESS_MS) {
+    // the loop was busy during the hold: start + escalate now from the real duration
+    triggerLongPress(ts);
+    serviceHoldSoothing(millis(), duration);
+    finishHoldSoothing(ts, duration);
+    return;
+  }
+
+  // --- live escalation: another tap while rapid/calm mode is active ---
+  if (liveMode != LIVE_NONE) {
+    liveTapContinue(ts);
+    return;
+  }
+
+  // --- ordinary tap counting (1..4 taps) ---
   if (tapPending && (int32_t)(ts - tapResolveAt) > 0) flushPendingTaps();
   if (!tapPending) {
     tapPending = true;
@@ -942,25 +1138,72 @@ void onTouchRelease(uint32_t ts) {
   if (tapCount == 0) firstTapAt = ts;
   tapCount++;
   lastTapAt = ts;
-  // Resolve a single tap faster (300 ms); allow a longer window after 2+
-  // taps so triple taps and calm petting are easy to perform.
+  lastActivity = ts;
+
+  if (tapCount >= 4) {
+    // 4th tap: react immediately instead of waiting for silence
+    unsigned long avgGap = (lastTapAt - firstTapAt) / (unsigned long)(tapCount - 1);
+    LiveKind kind = (avgGap < TAP_RAPID_MS) ? LIVE_RAPID : LIVE_CALM;
+    enterLiveMode(kind, tapCount, avgGap);
+    return;
+  }
+  // Resolve a single tap faster (320 ms); allow a longer window after 2+
+  // taps so triple taps and the double-tap + hold sleep combo are easy.
   unsigned long window = (tapCount == 1) ? TAP_FIRST_GAP_MS : TAP_GAP_MS;
   tapResolveAt = ts + window;
-  lastActivity = ts;
 }
 
 void serviceTouchHolds(unsigned long now) {
-  if (!touchDown || gestureConsumed) return;
-  if (!longPressFired && (now - touchDownAt) >= LONG_PRESS_MS) {
+  if (!touchDown || gestureConsumed || sleeping) return;
+  unsigned long held = now - touchDownAt;
+
+  // third press after a double tap: arm SLEEPY after 350 ms, sleep at 10 s
+  if (sleepCandidate) {
+    if (held >= HOLD_SLEEP_MS) {
+      sleepCandidate = false;
+      tapPending = false;
+      tapCount = 0;
+      gestureConsumed = true;
+      setLastGesture("sleep");
+      enterSleep("double-tap + hold 10s");
+      Serial.println("Sleep: double-tap + hold 10 s - forced sleep");
+    } else if (held >= SLEEP_ARM_MS) {
+      sleepCandidate = false;
+      sleepArmed = true;
+      tapPending = false;
+      tapCount = 0;
+      endLiveMode(false);
+      holdForever = false;
+      reactionUntil = 0;
+      weatherOverlayUntil = 0;
+      weatherIcon = realWeatherIcon;
+      screenMode = SCREEN_FACE;
+      holdUntil = now + (HOLD_SLEEP_MS - held) + 1000;   // keep SLEEPY visible while armed
+      requestPose(EXPR_SLEEPY);
+      setLastGesture("sleep-armed");
+      Serial.printf("Sleep armed - keep holding %.1f s for sleep (release cancels)\n",
+                    (double)(HOLD_SLEEP_MS - held) / 1000.0);
+    }
+    return;
+  }
+  if (sleepArmed) {
+    holdUntil = now + 1500;
+    if (held >= HOLD_SLEEP_MS) {
+      sleepArmed = false;
+      gestureConsumed = true;
+      setLastGesture("sleep");
+      enterSleep("double-tap + hold 10s");
+      Serial.println("Sleep: double-tap + hold 10 s - forced sleep");
+    }
+    return;
+  }
+
+  // hold-duration soothing: cute -> love -> bliss -> euphoric while held
+  if (!longPressFired && held >= LONG_PRESS_MS) {
     triggerLongPress((uint32_t)now);
   }
-  if (!sleeping && (now - touchDownAt) >= HOLD_SLEEP_MS) {
-    gestureConsumed = true;
-    tapPending = false;
-    tapCount = 0;
-    setLastGesture("sleep");
-    enterSleep("hold 10s");
-    Serial.println("Hold 10s - forced sleep");
+  if (longPressFired) {
+    serviceHoldSoothing(now, held);
   }
 }
 
@@ -977,7 +1220,12 @@ void handleTouch() {
   unsigned long now = millis();
   serviceTouchHolds(now);
 
-  // resolve the pending multi-tap sequence after a short silence
+  // end live tap escalation after a pause
+  if (liveMode != LIVE_NONE && !touchDown && (int32_t)(now - liveEndAt) >= 0) {
+    endLiveMode(true);
+  }
+
+  // resolve a pending 1..3 tap sequence after a short silence
   if (tapPending && !touchDown && (int32_t)(now - tapResolveAt) >= 0) {
     flushPendingTaps();
   }
@@ -1002,6 +1250,9 @@ void printTouchDebug() {
   Serial.printf("touch: lastGesture=%s (%lu s ago) lastTapLen=%lu ms\n",
                 lastGesture, lastGestureAt ? (now - lastGestureAt) / 1000UL : 0UL,
                 (unsigned long)lastTapDurationMs);
+  Serial.printf("touch: live=%s x%d lvl=%d sleepCand=%d sleepArmed=%d sootheLvl=%d\n",
+                liveMode == LIVE_RAPID ? "rapid" : (liveMode == LIVE_CALM ? "calm" : "none"),
+                liveTaps, liveLevel, sleepCandidate ? 1 : 0, sleepArmed ? 1 : 0, holdSoothingLevel);
 }
 
 // queue synthetic press/release edges into the same ring the ISR uses
@@ -1019,15 +1270,19 @@ void printHelp() {
   Serial.println();
   Serial.println("Pocket Sensei Phase 1 - serial commands:");
   Serial.println("  help                        this help");
-  Serial.println("  list                        list all 33 expressions");
+  Serial.println("  list                        list all 37 expressions");
   Serial.println("  show <n|name>               hold one expression (e.g. show 6, love, or just 6)");
   Serial.println("  next                        next expression in the list");
   Serial.println("  face | auto                 back to autonomous idle faces");
   Serial.println("  info                        runtime state (pose, blink, mood, touch, wifi...)");
   Serial.println("  stats                       mood / bond / touches");
-  Serial.println("  touch                       touch diagnostics (pin, IRQ count, queue, last gesture)");
-  Serial.println("  sim <gesture>               test touch logic without the pad: tap, double, triple,");
-  Serial.println("                              pats, pet, rapid, furious, long, sleep");
+  Serial.println("  touch                       touch diagnostics (pin, IRQ count, queue, live state, last gesture)");
+  Serial.println("  sim <gesture>               test gestures without the pad (same event queue):");
+  Serial.println("                              tap, double, triple, cancel");
+  Serial.println("                              pats, pet, bliss, euphoric  (calm live escalation)");
+  Serial.println("                              rapid, furious, enraged, livid  (anger escalation)");
+  Serial.println("                              long, soothe  (hold-duration soothing)");
+  Serial.println("                              sleep  (double tap + hold third press 10 s)");
   Serial.println("  mood <0-100>                set mood");
   Serial.println("  bond <0-100>                set bond");
   Serial.println("  weather                     fetch weather now + trigger reaction");
@@ -1073,6 +1328,9 @@ void printInfo() {
   Serial.printf("info: touch down=%d pending=%d taps=%d last=%s irq=%lu dropped=%lu\n",
                 touchDown ? 1 : 0, tapPending ? 1 : 0, tapCount, lastGesture,
                 (unsigned long)touchIrqCount, (unsigned long)touchDrops);
+  Serial.printf("info: live=%s x%d lvl=%d sleepCand=%d sleepArmed=%d sootheLvl=%d\n",
+                liveMode == LIVE_RAPID ? "rapid" : (liveMode == LIVE_CALM ? "calm" : "none"),
+                liveTaps, liveLevel, sleepCandidate ? 1 : 0, sleepArmed ? 1 : 0, holdSoothingLevel);
 
 }
 
@@ -1132,6 +1390,7 @@ void processCommand(String line) {
       return;
     }
     if (tapPending) flushPendingTaps();
+    endLiveMode(false);
     if (sleeping) {
       wakeUp();
       Serial.println("Sim: woke device first");
@@ -1148,25 +1407,58 @@ void processCommand(String line) {
     } else if (arg == "triple") {
       scheduleSimTaps(3, 180);
     } else if (arg == "pats") {
-      scheduleSimTaps(4, 240);
+      scheduleSimTaps(4, 240);      // live calm x4 -> cute
     } else if (arg == "pet") {
-      scheduleSimTaps(6, 240);
+      scheduleSimTaps(6, 240);      // x4 cute -> x6 love
+    } else if (arg == "bliss") {
+      scheduleSimTaps(10, 240);     // x4 cute -> x6 love -> x10 bliss
+    } else if (arg == "euphoric") {
+      scheduleSimTaps(15, 240);     // x15 euphoric (max soothing)
     } else if (arg == "rapid") {
-      scheduleSimTaps(5, 200);   // ~5 taps/sec: below the 215 ms angry threshold
+      scheduleSimTaps(5, 200);      // live rapid x4 -> angry
     } else if (arg == "furious") {
-      scheduleSimTaps(8, 190);
+      scheduleSimTaps(8, 190);      // x4 angry -> x8 furious
+    } else if (arg == "enraged") {
+      scheduleSimTaps(12, 180);     // x4 angry -> x8 furious -> x12 enraged
+    } else if (arg == "livid") {
+      scheduleSimTaps(16, 170);     // ... -> x16 livid (max anger)
     } else if (arg == "long") {
       uint32_t base = (uint32_t)millis() + 40;
       enqueueTouchEvent(base, true);
       enqueueTouchEvent(base + 900, false);
-      Serial.println("Sim: long press (held 900 ms)");
-    } else if (arg == "sleep") {
+      Serial.println("Sim: long press (held 0.9 s -> cute soothing, then lingers)");
+    } else if (arg == "soothe") {
+      // held past 10 s on purpose: hold soothing must never sleep (sleep needs double tap + hold)
       uint32_t base = (uint32_t)millis() + 40;
       enqueueTouchEvent(base, true);
-      enqueueTouchEvent(base + 10200, false);
-      Serial.println("Sim: hold 10 s (long press then sleep)");
+      enqueueTouchEvent(base + 10500, false);
+      Serial.println("Sim: hold 10.5 s (cute -> love -> bliss -> euphoric; stays soothing past 10 s, never sleeps)");
+    } else if (arg == "cancel") {
+      // double tap + third press held 1.5 s then released: sleep cancelled
+      uint32_t base = (uint32_t)millis() + 40;
+      for (int i = 0; i < 2; i++) {
+        uint32_t pressAt = base + (uint32_t)(i * 180);
+        enqueueTouchEvent(pressAt, true);
+        enqueueTouchEvent(pressAt + (uint32_t)SIM_TAP_LEN_MS, false);
+      }
+      uint32_t holdAt = base + 360;
+      enqueueTouchEvent(holdAt, true);
+      enqueueTouchEvent(holdAt + 1500, false);
+      Serial.println("Sim: double tap + hold third press 1.5 s then release (sleep cancelled)");
+    } else if (arg == "sleep") {
+      // double tap, then immediately press + hold the third press for 10.2 s
+      uint32_t base = (uint32_t)millis() + 40;
+      for (int i = 0; i < 2; i++) {
+        uint32_t pressAt = base + (uint32_t)(i * 180);
+        enqueueTouchEvent(pressAt, true);
+        enqueueTouchEvent(pressAt + (uint32_t)SIM_TAP_LEN_MS, false);
+      }
+      uint32_t holdAt = base + 360;   // 180 ms after 2nd press, inside the 380 ms window
+      enqueueTouchEvent(holdAt, true);
+      enqueueTouchEvent(holdAt + 10250, false);
+      Serial.println("Sim: double tap + hold third press 10.2 s (sleeps at 10 s; send wake or tap to wake)");
     } else {
-      Serial.println("Usage: sim <tap|double|triple|pats|pet|rapid|furious|long|sleep>");
+      Serial.println("Usage: sim <tap|double|triple|pats|pet|bliss|euphoric|rapid|furious|enraged|livid|long|soothe|cancel|sleep>");
     }
   } else if (cmd == "mood") {
     if (arg.length() == 0) { Serial.println("Usage: mood <0-100>"); return; }
