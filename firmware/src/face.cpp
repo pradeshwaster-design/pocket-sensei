@@ -5,6 +5,7 @@
 // =====================================================
 #include "face.h"
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <ctype.h>
 
@@ -515,6 +516,35 @@ static void drawWeatherOverlay(WeatherIcon icon, float temp) {
   gOX = sx; gOY = sy;
 }
 
+// Sleep combo armed: fixed "Sleep in Ns" text + growing progress bar at the
+// bottom of the screen so it is obvious you must keep holding for 10 s.
+static void drawSleepArmOverlay(int secLeft, float progress, uint32_t now) {
+  int sx = gOX, sy = gOY;
+  gOX = 0; gOY = 0;
+  if (secLeft < 0) secLeft = 0;
+  if (secLeft > 99) secLeft = 99;
+  char buf[32];
+  snprintf(buf, sizeof(buf), "Sleep in %ds", secLeft);
+  const uint8_t* font = u8g2_font_5x8_tf;
+  int w = textWidth(buf, font);
+  text((128 - w) / 2, 57, buf, font);
+
+  const int bx = 14, by = 60, bw = 100, bh = 4;
+  setC(1);
+  oled.drawFrame(bx, by, bw, bh);
+  float p = progress;
+  if (p < 0.0f) p = 0.0f;
+  if (p > 1.0f) p = 1.0f;
+  int fw = (int)((float)(bw - 2) * p);
+  if (secLeft <= 3 && fw > 0 && ((now / 160) % 2) == 0) {
+    // pulse the filled bar in the last 3 seconds
+    oled.drawBox(bx + 1, by + 1, bw - 2, bh - 2);
+  } else if (fw > 0) {
+    oled.drawBox(bx + 1, by + 1, fw, bh - 2);
+  }
+  gOX = sx; gOY = sy;
+}
+
 static void drawEventOverlay(EventType evt, uint32_t now) {
   if (evt == EVT_NONE) return;
   if (evt == EVT_CHRISTMAS) {
@@ -983,6 +1013,7 @@ void renderFace(const FaceContext& c) {
   drawExpression(c.expr);
   drawEventOverlay(c.event, c.now);
   if (c.hasWeather) drawWeatherOverlay(c.weatherIcon, c.temp);
+  if (c.sleepArm) drawSleepArmOverlay(c.sleepSecLeft, c.sleepProgress, c.now);
   // LIVID: "seeing red" pulse - invert the whole framebuffer briefly
   if (c.expr == EXPR_LIVID && ((c.now / 120) % 5) == 0) {
     uint8_t* buf = oled.getBufferPtr();

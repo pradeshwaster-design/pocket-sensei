@@ -221,16 +221,30 @@ resumes: `Soothing released: euphoric after 10.5 s (lingers 7.5 s)`.
 1. Double tap (two quick taps within the normal window).
 2. Press again **immediately** — the third press must start within **380 ms**
    of the second tap's release.
-3. **Keep holding** that third press:
-   - after **0.35 s** the OLED shows `sleepy` and logs
-     `Sleep armed - keep holding 9.6 s for sleep (release cancels)`
-   - keep holding until **10 s total** → OLED sleeps, logs
-     `Sleep: double-tap + hold 10 s - forced sleep` and
-     `Sleeping (double-tap + hold 10s)`
-   - release **before 10 s** → sleep is cancelled, logs
-     `Sleep cancelled - released after X s (need 10 s)` and the face returns to idle
+3. **Keep holding** that third press — do not lift your finger:
+   - after **0.35 s** the OLED shows `sleepy` plus a fixed **`Sleep in 10s`**
+     countdown text and a **progress bar** along the bottom edge. The bar fills
+     as you keep holding, counts `10s → 9s → … → 1s`, and pulses in the last
+     3 seconds. The serial log shows
+     `Sleep armed - KEEP HOLDING 9.6 s more to sleep (10 s total; watch the OLED countdown, release cancels)`
+     and then once per second
+     `Sleep countdown: 9 s left (keep holding)`, `8 s left`, … `1 s left`
+   - keep holding until **10 s total** → the bar fills, the OLED sleeps, and the
+     log shows
+     `Sleeping (double-tap + hold 10s)` and
+     `Sleep: double-tap + hold 10 s - forced sleep`
+   - release **before 10 s** → sleep is cancelled, the log shows
+     `Sleep cancelled - released after X s (need full 10 s hold)` and the face
+     returns to idle
 4. A **quick third press** (released in under 0.35 s) is not a sleep attempt —
    it still counts as a normal **triple tap** (next expression).
+5. Once asleep, the release of your finger is consumed; the dim/sleeping OLED
+   stays off until you **tap the pad again** or send `wake` (`Touched - woke from sleep`).
+
+> **If it keeps saying `Sleep cancelled - released after 0.6 s / 1.9 s / 3.1 s`,
+> the combo worked and armed correctly — the finger was simply lifted before the
+> 10 s mark.** Keep the third press down until the `Sleep in Ns` bar on the OLED
+> reaches the end (or the serial log counts down to `Sleeping (double-tap + hold 10s)`).
 
 Sleep is only entered by this combo, by 2 minutes of inactivity, or by the CLI
 `sleep` command. Petting, rapid tapping and hold soothing never put it to sleep.
@@ -245,7 +259,7 @@ Sleep is only entered by this combo, by 2 minutes of inactivity, or by the CLI
 | **Fast tapping** | 4+ taps, avg gap **< 215 ms** | Live escalation: 4 `angry` → 8 `furious` → 12 `enraged` → 16+ `livid` (see 3.1) | `Taps: x4, avg gap … ms -> live rapid (reacting now)`, `Live rapid x4 - angry! ...`, `Escalated xN ...` |
 | **Calm tapping / petting** | 4+ taps, avg gap **≥ 215 ms** | Live escalation: 4 `cute` → 6 `love` → 10 `bliss` → 15+ `euphoric` (see 3.2) | `Taps: x4, avg gap … ms -> live calm (reacting now)`, `Live calm x4 - gentle pats (cute)! ...`, `Escalated xN ...` |
 | **Hold soothing** | Hold **0.7 s+**, any length | `cute` at 0.7 s → `love` at 2.5 s → `bliss` at 5 s → `euphoric` at 8 s; lingers 3 / 4.5 / 6 / 7.5 s after release; never sleeps (see 3.3) | `Long press - soothing: cute ...`, `Soothing escalated L2/L3/L4 ...`, `Soothing released: ...` |
-| **Sleep combo** | Double tap, then press + hold the third press **10 s** | 0.35 s: `sleepy` (armed); 10 s: OLED sleep; release early cancels (see 3.4) | `Sleep armed - keep holding …`, `Sleeping (double-tap + hold 10s)`, `Sleep: double-tap + hold 10 s - forced sleep`, or `Sleep cancelled - released after …` |
+| **Sleep combo** | Double tap, then press + hold the third press **10 s** | 0.35 s: `sleepy` + `Sleep in 10s` countdown + progress bar (armed); keep holding → bar fills, 10 s: OLED sleep; release early cancels (see 3.4) | `Sleep armed - KEEP HOLDING …`, `Sleep countdown: N s left (keep holding)`, `Sleeping (double-tap + hold 10s)`, `Sleep: double-tap + hold 10 s - forced sleep`, or `Sleep cancelled - released after … (need full 10 s hold)` |
 | **Wake tap** | Tap while display is asleep | Wakes the board, shows the `waking` stretch pose briefly; this tap is **consumed** (no screen toggle, no gesture) | `Touched - woke from sleep` |
 | **Night mode tap** | Tap while the dim night screen is showing | Exits night mode (contrast back to normal, face returns); this tap is **consumed** | `Night wake - night screen dismissed`, `Night mode off` |
 
@@ -268,8 +282,10 @@ Sleep is only entered by this combo, by 2 minutes of inactivity, or by the CLI
 - For **hold soothing**, just press and keep holding; watch it climb from cute
   to euphoric at 2.5 / 5 / 8 s. You can lift at any time — it lingers, never sleeps.
 - For the **sleep combo**: double tap, then press down again right away and
-  hold. You should see `sleepy` after ~0.35 s. If you let go before 10 s it
-  cancels. A quick third tap gives triple tap instead.
+  hold. After ~0.35 s you should see `sleepy` with `Sleep in 10s` and a growing
+  progress bar at the bottom of the OLED. **Keep holding until the bar fills and
+  the screen turns off** (10 s total). If you let go before 10 s it cancels. A
+  quick third tap gives triple tap instead.
 - The logs always show the real tap count (e.g. `Taps: x2, avg gap 180 ms`),
   never `x0`. An empty sequence can never trigger a reaction.
 - The average gap is measured between finger releases. Use
@@ -302,10 +318,13 @@ Sleep is only entered by this combo, by 2 minutes of inactivity, or by the CLI
    - `sim soothe` → 10.5 s hold: `cute` → `love` (2.5 s) → `bliss` (5 s) →
      `euphoric` (8 s), stays awake past 10 s, lingers 7.5 s after release
    - `sim cancel` → double tap + third press held 1.5 s then release:
-     `Sleep armed - keep holding …` then `Sleep cancelled - released after 1.5 s`
-   - `sim sleep` → double tap + third press held 10.2 s: arms at ~0.35 s,
-     sleeps at 10 s (`Sleeping (double-tap + hold 10s)`); release is consumed
-     because the board is already asleep — send `wake` or tap the pad to wake
+     `Sleep armed - KEEP HOLDING …`, `Sleep countdown: 9 s left (keep holding)`,
+     then `Sleep cancelled - released after 1.5 s (need full 10 s hold)`
+   - `sim sleep` → double tap + third press held 10.2 s: arms at ~0.35 s (OLED
+     shows the `Sleep in Ns` countdown + progress bar), logs countdown
+     `9 s left` … `1 s left`, then sleeps at 10 s
+     (`Sleeping (double-tap + hold 10s)`); release is consumed because the
+     board is already asleep — send `wake` or tap the pad to wake
 
    `sim` prints `Sim: queued N tap(s), M ms apart` and, for each command, a
    matching `Sim: …` description line. During `soothe`, `touch`/`info` at ~9 s
@@ -408,8 +427,9 @@ the touch counter as before.
 - `sleep` → screen goes dark immediately, log `Sleeping (CLI)`.
 - `wake` → wakes, stretch pose; log `Woke (CLI)`.
 - Touch tests: **double tap, then press and hold the third press 10 s** →
-  `sleepy` at 0.35 s, forced sleep at 10 s (`Sleeping (double-tap + hold 10s)`);
-  releasing early cancels (`Sleep cancelled - released after …`). A plain long
+  `sleepy` + `Sleep in Ns` countdown/progress bar at 0.35 s, forced sleep at
+  10 s (`Sleeping (double-tap + hold 10s)`); releasing early cancels
+  (`Sleep cancelled - released after … (need full 10 s hold)`). A plain long
   hold only soothes (cute → love → bliss → euphoric) and never sleeps.
   Tap → wake (consumed).
 
@@ -601,8 +621,12 @@ Soothing escalated L2 - love (held 2.5 s)
 Soothing escalated L3 - bliss (held 5.0 s)
 Soothing escalated L4 - euphoric (held 8.0 s)
 Soothing released: euphoric after 10.5 s (lingers 7.5 s)
-Sleep armed - keep holding 9.6 s for sleep (release cancels)
-Sleep cancelled - released after 1.5 s (need 10 s)
+Sleep armed - KEEP HOLDING 9.6 s more to sleep (10 s total; watch the OLED countdown, release cancels)
+Sleep countdown: 9 s left (keep holding)
+Sleep countdown: 8 s left (keep holding)
+...
+Sleep countdown: 1 s left (keep holding)
+Sleep cancelled - released after 1.5 s (need full 10 s hold)
 Sleeping (double-tap + hold 10s)
 Sleep: double-tap + hold 10 s - forced sleep
 Sleeping (inactivity 2min)
@@ -642,7 +666,8 @@ info: live=none x0 lvl=0 sleepCand=0 sleepArmed=0 sootheLvl=0
 | Anger stops at `angry` or `furious` | Escalation is live and needs a continuous fast streak: 4 = angry, 8 = furious, 12 = enraged, 16 = livid. A pause over 1.5 s ends the streak (`Live rapid ended at xN`) and the next tap starts over |
 | Calm petting never reaches `bliss`/`euphoric` | Keep tapping without a pause: 4 = cute, 6 = love, 10 = bliss, 15 = euphoric. A pause over 1.5 s ends the streak |
 | Holding longer never sleeps (old cute loop gone) | Expected: hold soothing escalates cute (0.7 s) → love (2.5 s) → bliss (5 s) → euphoric (8 s) and never sleeps. Sleep needs the combo: double tap, then press and hold the third press 10 s |
-| Sleep combo does nothing / becomes triple tap | The third press must start within 380 ms of the second tap release and be held past 0.35 s (`sleepy` appears, log `Sleep armed`). Release before 10 s cancels. A quick third tap (< 0.35 s) is a triple tap |
+| Sleep combo does nothing / becomes triple tap | The third press must start within 380 ms of the second tap release and be held past 0.35 s (`sleepy` + `Sleep in Ns` countdown appear, log `Sleep armed`). A quick third tap (< 0.35 s) is a triple tap |
+| `Sleep armed` appears, then `Sleep cancelled - released after 0.6 s / 1.9 s / 3.1 s` | The combo worked and armed correctly — the finger was lifted before the full 10 s. **Keep holding the third press** until the OLED `Sleep in Ns` countdown/progress bar fills and the screen turns off. The log counts down `Sleep countdown: N s left` every second after arming. Do not lift when `sleepy` first appears |
 | `sim sleep` ends with the board asleep and no further replies | Expected — it sleeps at 10 s; send `wake` or tap the pad |
 | `sim` ignored | A previous `sim` is still running (see `touch`: `down=1`, `live=rapid/calm`, `sleepArmed=1`), or the pad is physically held. Wait for it to finish (about 1–2 s for streaks, ~11 s for `soothe`/`sleep`) and retry |
 | `Unknown command '0'` | Fixed: a bare expression number like `0` or `6` now selects that expression; you can also use `show 0` |
@@ -669,8 +694,8 @@ info: live=none x0 lvl=0 sleepCand=0 sleepArmed=0 sootheLvl=0
 - [ ] `sim rapid/furious/enraged/livid`: anger live escalation 4/8/12/16
 - [ ] `sim long` (0.9 s): cute soothing, lingers 3 s
 - [ ] `sim soothe` (10.5 s): cute → love → bliss → euphoric, never sleeps, lingers 7.5 s
-- [ ] `sim cancel`: armed `sleepy`, then cancelled on release at 1.5 s
-- [ ] `sim sleep`: armed `sleepy` at ~0.35 s, sleeps at 10 s (`Sleeping (double-tap + hold 10s)`)
+- [ ] `sim cancel`: armed `sleepy` at ~0.35 s, `Sleep countdown: 9 s left`, then cancelled on release at 1.5 s
+- [ ] `sim sleep`: armed `sleepy` at ~0.35 s, counts down 9 → 1 s, sleeps at 10 s (`Sleeping (double-tap + hold 10s)`)
 - [ ] Bare number (e.g. `6`) selects an expression
 - [ ] Single tap: info ↔ face; info shows `M… B…` badge and clock/date/weather
 - [ ] Double tap: love reaction
@@ -678,7 +703,7 @@ info: live=none x0 lvl=0 sleepCand=0 sleepArmed=0 sootheLvl=0
 - [ ] Real-pad calm tapping: 4 cute → 6 love → 10 bliss → 15 euphoric while tapping
 - [ ] Real-pad fast tapping: 4 angry → 8 furious → 12 enraged → 16 livid while tapping
 - [ ] Real-pad hold: 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric, lingers after release, never sleeps
-- [ ] Real-pad sleep combo: double tap + immediate third press; `sleepy` at ~0.35 s; 10 s → sleep; early release cancels
+- [ ] Real-pad sleep combo: double tap + immediate third press; `sleepy` + `Sleep in Ns` countdown/progress bar at ~0.35 s; keep holding as it counts to 1s and the bar fills; 10 s → sleep; early release cancels
 - [ ] Wake tap: waking pose, tap consumed
 - [ ] Persistence: set mood/bond, reboot, `State loaded` matches
 - [ ] `reset` restores defaults

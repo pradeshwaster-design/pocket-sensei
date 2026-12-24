@@ -87,6 +87,10 @@ struct FaceContext {
   float temp = 0;
   bool hasWeather = false;
   EventType event = EVT_NONE;
+  // sleep combo armed: fixed countdown + progress bar while the finger is held
+  bool sleepArm = false;
+  int sleepSecLeft = 0;         // seconds remaining until sleep
+  float sleepProgress = 0.0f;   // 0..1 progress toward the 10 s hold
 };
 
 // Draws the whole face (clears buffer + sends it to the OLED).

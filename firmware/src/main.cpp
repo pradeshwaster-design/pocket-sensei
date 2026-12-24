@@ -123,7 +123,8 @@ uint32_t liveEndAt = 0;
 
 // sleep combo: double tap, then press + hold the third press for 10 s
 bool sleepCandidate = false;   // third press is down inside the double-tap window
-bool sleepArmed = false;       // held past SLEEP_ARM_MS, showing SLEEPY
+bool sleepArmed = false;       // held past SLEEP_ARM_MS, showing SLEEPY + countdown
+int sleepArmLoggedSec = -1;    // last whole second announced during the armed hold
 
 // hold-duration soothing level (1 cute .. 4 euphoric), kept for the linger log
 int holdSoothingLevel = 0;
@@ -513,6 +514,7 @@ void enterSleep(const char* reason) {
   endLiveMode(false);
   sleepCandidate = false;
   sleepArmed = false;
+  sleepArmLoggedSec = -1;
   holdSoothingLevel = 0;
   longPressFired = false;
   tapPending = false;
@@ -540,6 +542,7 @@ void wakeUp() {
   endLiveMode(false);
   sleepCandidate = false;
   sleepArmed = false;
+  sleepArmLoggedSec = -1;
   holdSoothingLevel = 0;
   blinkPhase = 0;
   hasPending = false;
@@ -715,6 +718,14 @@ void drawFaceScreen(unsigned long now) {
   ctx.temp = temperature;
   ctx.hasWeather = weatherIcon != WI_NONE && now < weatherOverlayUntil;
 
+  // sleep combo armed: show "Sleep in Ns" + progress bar so the hold is obvious
+  if (sleepArmed && touchDown) {
+    unsigned long held = now - touchDownAt;
+    ctx.sleepArm = true;
+    ctx.sleepProgress = (held >= HOLD_SLEEP_MS) ? 1.0f : (float)held / (float)HOLD_SLEEP_MS;
+    ctx.sleepSecLeft = (held >= HOLD_SLEEP_MS) ? 0 : (int)((HOLD_SLEEP_MS - held + 999UL) / 1000UL);
+  }
+
   renderFace(ctx);
 }
 
@@ -747,6 +758,7 @@ void showExpression(Expression e, const char* source) {
   endLiveMode(false);
   sleepCandidate = false;
   sleepArmed = false;
+  sleepArmLoggedSec = -1;
   holdSoothingLevel = 0;
   longPressFired = false;
   tapPending = false;
@@ -781,6 +793,7 @@ void resumeAuto() {
   endLiveMode(false);
   sleepCandidate = false;
   sleepArmed = false;
+  sleepArmLoggedSec = -1;
   holdSoothingLevel = 0;
   longPressFired = false;
   tapPending = false;
@@ -950,6 +963,7 @@ void triggerLongPress(uint32_t ts) {
   if (tapPending) flushPendingTaps();   // resolve any taps made before this hold
   sleepCandidate = false;
   sleepArmed = false;
+  sleepArmLoggedSec = -1;
   endLiveMode(false);
   screenMode = SCREEN_FACE;
   holdSoothingLevel = 0;
@@ -1030,6 +1044,7 @@ void onTouchPress(uint32_t ts) {
   longPressFired = false;
   sleepCandidate = false;
   sleepArmed = false;
+  sleepArmLoggedSec = -1;
   lastActivity = ts;
 
   if (sleeping) {
@@ -1088,8 +1103,9 @@ void onTouchRelease(uint32_t ts) {
       reactionUntil = 0;
       nextIdleAt = ts + 500;
       lastActivity = ts;
+      sleepArmLoggedSec = -1;
       setLastGesture("sleep-cancel");
-      Serial.printf("Sleep cancelled - released after %.1f s (need 10 s)\n", (double)duration / 1000.0);
+      Serial.printf("Sleep cancelled - released after %.1f s (need full 10 s hold)\n", (double)duration / 1000.0);
     }
     return;
   }
@@ -1104,8 +1120,9 @@ void onTouchRelease(uint32_t ts) {
       reactionUntil = 0;
       nextIdleAt = ts + 500;
       lastActivity = ts;
+      sleepArmLoggedSec = -1;
       setLastGesture("sleep-cancel");
-      Serial.printf("Sleep cancelled - released after %.1f s (need 10 s)\n", (double)duration / 1000.0);
+      Serial.printf("Sleep cancelled - released after %.1f s (need full 10 s hold)\n", (double)duration / 1000.0);
     }
     return;
   }
@@ -1181,7 +1198,8 @@ void serviceTouchHolds(unsigned long now) {
       holdUntil = now + (HOLD_SLEEP_MS - held) + 1000;   // keep SLEEPY visible while armed
       requestPose(EXPR_SLEEPY);
       setLastGesture("sleep-armed");
-      Serial.printf("Sleep armed - keep holding %.1f s for sleep (release cancels)\n",
+      sleepArmLoggedSec = (int)((HOLD_SLEEP_MS - held + 999UL) / 1000UL);
+      Serial.printf("Sleep armed - KEEP HOLDING %.1f s more to sleep (10 s total; watch the OLED countdown, release cancels)\n",
                     (double)(HOLD_SLEEP_MS - held) / 1000.0);
     }
     return;
@@ -1190,10 +1208,17 @@ void serviceTouchHolds(unsigned long now) {
     holdUntil = now + 1500;
     if (held >= HOLD_SLEEP_MS) {
       sleepArmed = false;
+      sleepArmLoggedSec = -1;
       gestureConsumed = true;
       setLastGesture("sleep");
       enterSleep("double-tap + hold 10s");
       Serial.println("Sleep: double-tap + hold 10 s - forced sleep");
+    } else {
+      int left = (int)((HOLD_SLEEP_MS - held + 999UL) / 1000UL);
+      if (left != sleepArmLoggedSec) {
+        sleepArmLoggedSec = left;
+        Serial.printf("Sleep countdown: %d s left (keep holding)\n", left);
+      }
     }
     return;
   }
