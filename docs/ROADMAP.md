@@ -89,28 +89,63 @@ commercial desktop companions, plus a prioritized feature menu for our hardware:
 
 ## Engineering notes
 
-- **Flash**: current build uses ~37% of the 3 MB app slot (`huge_app.csv`), leaving room
-  for Phase 2 features.
-- **I2C speed**: raise from 100 kHz to 400 kHz for smoother 20–30 fps animations; use
-  partial/dirty-rect redraws instead of full-buffer flushes where possible.
-- **Animations**: store frames in `PROGMEM`, keep per-frame rendering lightweight; avoid
-  blocking network calls during animation (fetch weather, then render).
-- **Persistence**: use `Preferences` (NVS) for mood, bond, settings, reminders, WiFi config.
+- **Flash / RAM**: current build (Phase 2 Milestone 1) uses ~42% of the 3 MB app slot
+  (`huge_app.csv`, ~1.33 MB) and ~15% of static RAM (~50 KB); about 150 KB heap stays free
+  at runtime, leaving room for Phase 2 features.
+- **I2C speed**: 400 kHz since Phase 1 (up from 100 kHz) for smoother 20–30 fps
+  animations; partial/dirty-rect redraws are a future optimisation.
+- **Animations**: store frames in `PROGMEM`, keep per-frame rendering lightweight.
+- **Non-blocking rule (done in Phase 2 M1)**: blocking network work runs in a separate
+  FreeRTOS task (`net_worker`) and serial output goes through a ring buffer + writer task
+  (`serial_out`), because the ESP32-C3 USB-CDC driver can block up to ~2 s per write once
+  the host stops reading. `loopMaxGapMs` (`heap` / `info` / `/api/status`) tracks the worst
+  main-loop gap so regressions are easy to spot. Keep new features off the main loop too.
+- **Web**: dashboard HTML lives in `web_ui.h` (`PROGMEM`), ASCII-only, no external
+  resources; all handlers run in `loop()` context (`webServer.handleClient()`), so they may
+  touch app state directly but must stay fast. Async jobs return 202 and are polled via
+  `/api/status` (`net.busy`), never awaited in a handler.
+- **Persistence**: `Preferences` (NVS) for mood, bond, touches, WiFi credentials
+  (`wifi_ssid` / `wifi_pass`); settings/reminders can join them later.
 - **Keep the repo free of credentials**: WiFi stays in git-ignored `secrets.h` or is
-  provisioned through the captive portal and stored in NVS.
+  provisioned through the setup portal and stored in NVS. Passwords are never returned by
+  the API or written to logs.
 
 ## Recommended roadmap
 
-### Phase 1 — Character upgrade (no new hardware)
+### Phase 1 — Character upgrade (no new hardware) — done
 FaceEngine with eased transitions + blink-hide; 30+ expressions (37 now); idle life (blinks,
 saccades, glance, micro-bob, boredom, yawn, cameos); richer touch gestures + reactions;
 mood/bond/circadian persistence in NVS; night mode; special-date & weather reactions;
 400 kHz I2C; anti-burn-in shift.
 
 ### Phase 2 — Desk utility + web (no new hardware)
-Web dashboard + REST API + mDNS + captive-portal WiFi setup + OTA; Pomodoro/timer/alarms;
-to-do list; quotes/wisdom; expanded weather + AQI; pixel canvas; dice/8-ball/RPS;
-notification endpoint.
+
+**Milestone 1 — done (see [WEB_API.md](WEB_API.md) and [TESTING.md](TESTING.md) sections 13–17):**
+
+- [x] Built-in web dashboard: live OLED preview, status tiles, 37 expression buttons +
+      Next/Auto, mood/bond sliders, night/sleep/wake/event/weather/reset controls,
+      15-gesture touch simulator, WiFi/portal card
+- [x] REST API (`/api/status`, `/api/expressions`, `/api/expression`, `/api/next`,
+      `/api/auto`, `/api/mood`, `/api/bond`, `/api/sim`, `/api/weather/refresh`,
+      `/api/night`, `/api/sleep`, `/api/wake`, `/api/event`, `/api/reset`,
+      `/api/wifi/scan`, `/api/wifi/portal`, `/api/wifi/connect`)
+- [x] mDNS (`http://pocket-sensei.local/`)
+- [x] Captive-portal WiFi setup: AP `Pocket-Sensei-Setup` at `192.168.4.1`, DNS catch-all,
+      network scan + join with 15 s timeout, NVS credential storage overriding `secrets.h`,
+      60 s offline auto-fallback, auto-close on reconnect, `wifi reset` CLI
+- [x] Background network worker for HTTPS weather + WiFi scans (async, 202 + poll, 409 busy)
+- [x] Non-blocking serial output (ring buffer + writer task) + loop gap diagnostics
+
+**Remaining for Phase 2:**
+
+- [ ] OTA firmware update
+- [ ] Pomodoro / timer / alarms
+- [ ] To-do list
+- [ ] Quotes / wisdom
+- [ ] Expanded weather + AQI
+- [ ] Pixel canvas
+- [ ] Dice / 8-ball / rock-paper-scissors
+- [ ] Notification endpoint
 
 ### Phase 3 — Cheap add-ons
 Passive buzzer first, then MPU6050, then LED mood light / extra touch pads / LDR;

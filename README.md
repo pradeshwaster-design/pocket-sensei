@@ -2,12 +2,13 @@
 
 > *A little wisdom for your desk.*
 
-A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, and WiFi-powered clock and weather, housed in a 3D-printed body.
+A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, WiFi-powered clock and weather, and a built-in web dashboard, housed in a 3D-printed body.
 
 ## Features
 
-**Phase 1 is live** — see [docs/TESTING.md](docs/TESTING.md) for a step-by-step test guide
-and [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned next.
+**Phase 1 + Phase 2 Milestone 1 are live** — see [docs/TESTING.md](docs/TESTING.md) for the step-by-step test guide,
+[docs/WEB_API.md](docs/WEB_API.md) for the dashboard/REST API/WiFi setup reference and
+[docs/ROADMAP.md](docs/ROADMAP.md) for what is planned next.
 
 - **FaceEngine with 37 vector expressions** — neutral, smile, happy, excited, laugh, wink, love, kiss, cute, shy, sad, cry, angry, furious, surprised, curious, suspicious, confused, thinking, bored, sleepy, asleep, waking, dizzy, ko, sick, cold, hot, scared, mischief, proud, zen, robot, enraged, livid, bliss, euphoric
 - **Blink-hide transitions** — every expression swap happens behind a quick blink (eyes close, pose changes, eyes open)
@@ -22,6 +23,10 @@ and [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned next.
 - **Display polish** — 400 kHz I2C, 25 fps face rendering, anti-burn-in screen drift
 - **Serial test CLI** — exercise expressions, events, night mode, weather icons, mood/bond and more over USB (type `help`)
 - **Power saving** — OLED sleeps after 2 minutes of inactivity and wakes on touch with a stretch; the waking tap does not toggle screens
+- **Web dashboard** — open `http://pocket-sensei.local/` (mDNS) or the board's IP: live OLED preview, status tiles, all 37 expressions + Next/Auto, mood/bond sliders, night/sleep/wake/event/weather/reset controls, a 15-gesture touch simulator and a WiFi setup card. Self-contained page (no CDN, no external fonts), ASCII-only, works offline on your LAN
+- **REST API** — JSON endpoints for state, expressions, mood/bond, gestures, events, night/sleep, weather refresh, WiFi scan and the setup portal; see [docs/WEB_API.md](docs/WEB_API.md)
+- **WiFi setup portal** — open AP `Pocket-Sensei-Setup` at `http://192.168.4.1/` with captive DNS; scan networks and join from a phone. Credentials are saved to NVS only after a successful join and override `secrets.h`; the portal opens automatically after 60 s offline and closes itself once WiFi returns. `wifi reset` on serial forgets saved credentials
+- **Background network worker + non-blocking I/O** — HTTPS weather fetches and WiFi scans run in their own FreeRTOS task, logs go through a ring buffer + writer task, and the loop tracks its worst gap (`loopMaxGap`), so the face, touch handling and web server never stall on TLS, scans or a closed serial console
 - **3D-printed enclosure** — body, feet, hands and touch-sensor holder STLs included
 
 ## Hardware
@@ -88,15 +93,18 @@ pocket-sensei/
 │   │   ├── secrets.example.h   Template for WiFi credentials
 │   │   └── secrets.h           Your credentials (git-ignored)
 │   └── src/
-│       ├── main.cpp   Pocket Sensei logic, gestures, mood/NVS, WiFi, weather, CLI
-│       ├── face.h     FaceEngine API (expressions, overlays, night screen)
-│       └── face.cpp   Vector face drawing (37 expressions + animations)
+│       ├── main.cpp       Pocket Sensei logic, gestures, mood/NVS, WiFi/portal/mDNS, web API, CLI
+│       ├── face.h/.cpp    FaceEngine API + vector face drawing (37 expressions + animations)
+│       ├── net_worker.h/.cpp  Background worker: HTTPS weather + WiFi scan (own FreeRTOS task)
+│       ├── serial_out.h/.cpp  Non-blocking serial output (ring buffer + writer task)
+│       └── web_ui.h       Dashboard HTML/CSS/JS stored in PROGMEM
 ├── hardware/
 │   └── stls/          3D printable parts (body, feet, hands, touch holder)
 ├── docs/
 │   ├── Desk Buddy.docx  Original design document and sketch
 │   ├── ROADMAP.md       Researched feature ideas, references and roadmap
-│   └── TESTING.md       Phase 1 feature testing guide
+│   ├── TESTING.md       Test guide (Phase 1 + Phase 2)
+│   └── WEB_API.md       Dashboard, REST API, setup portal and network worker reference
 └── tools/
     ├── sensei_cli.py    Interactive serial test console (pyserial)
     └── serial_capture.py  Serial log capture helper
@@ -120,13 +128,39 @@ Then edit `secrets.h`:
 
 `secrets.h` is listed in `.gitignore` and must never be committed.
 
+Credentials saved through the WiFi setup portal are stored in NVS
+(`wifi_ssid` / `wifi_pass`) and take priority over `secrets.h`. The boot log
+shows the active source (`WiFi creds: secrets.h (SSID "...")` or
+`WiFi creds: NVS (SSID "...")`). To forget the saved credentials and fall back
+to `secrets.h`, send `wifi reset` on the serial console (the board reboots).
+
 ## Firmware behaviour
 
 - Power-on plays the **animated boot splash** (title, greeting, bouncy mini face, stage status + progress bar, ~1.5 s); touches during the splash are ignored
 - Boots into the animated face (smile → idle engine); WiFi connects in the background (association is started just before the splash and finishes on its own)
 - Connects to the configured 2.4 GHz hotspot, retrying every 30 s if unavailable
-- On connect: syncs the clock over NTP (UTC+5:30) and fetches current weather
-  from Open-Meteo (refreshed every 15 minutes), playing a 6 s weather reaction
+- On connect: starts the web server (port 80) and mDNS
+  (`http://pocket-sensei.local/`), syncs the clock over NTP (UTC+5:30) and
+  fetches current weather from Open-Meteo in the background worker (refreshed
+  every 15 minutes), playing a 6 s weather reaction when it arrives
+- **Web dashboard & REST API** — `http://pocket-sensei.local/` (or the IP
+  printed at boot / by `web`) serves a self-contained dashboard: OLED preview,
+  status, expressions, mood/bond, night/sleep/event/weather/reset, touch
+  simulator, WiFi scan + setup card. The JSON API lives under `/api/*`; see
+  [docs/WEB_API.md](docs/WEB_API.md)
+- **WiFi setup portal** — open the AP `Pocket-Sensei-Setup` (dashboard toggle,
+  `portal on`, or automatic fallback after 60 s offline) and join
+  `http://192.168.4.1/` from a phone to scan and connect to a new 2.4 GHz
+  network. A join attempt times out after 15 s; on success credentials are
+  saved to NVS and the portal closes, on failure the saved network is kept and
+  the portal stays open. Closing it manually suppresses auto-reopen until
+  reboot; a fallback portal closes itself when WiFi returns
+- **Responsive by design** — blocking network work (HTTPS weather, WiFi scans)
+  runs in a background FreeRTOS task, and serial logs go through a ring buffer
+  + writer task so a closed or unread USB console can never freeze the loop.
+  `heap`, `info` and `/api/status` report `loopMaxGap`, the worst main-loop gap
+  since boot
+- **Serial log** at 115200 baud reports all events, plus a test CLI (`help`)
 - **Idle** — eyes blink, glance around and bob; expressions change every few
   seconds from a mood-and-time-of-day weighted pool, hidden behind a blink
 - **Touch gestures** (TTP223 pad, **interrupt-driven** so short taps and taps during display/network work are queued and never missed; 8 ms edge debounce):
@@ -146,7 +180,6 @@ Then edit `secrets.h`:
   wakes the display with a stretch pose and does not change screens
 - **Special dates** — Christmas hat (Dec 25), New Year fireworks (Jan 1),
   `Fri-yay!` (Fridays), `Ugh, Mon` (Mondays)
-- Serial log at 115200 baud reports all events, plus a test CLI (`help`)
 
 ## Build & flash
 
@@ -162,7 +195,8 @@ Serial monitor runs at **115200 baud**. The build enables USB CDC on boot for th
 ESP32-C3 native USB port (`ARDUINO_USB_CDC_ON_BOOT=1`).
 
 The build uses the `huge_app.csv` partition table (3 MB app slot) so Phase 1+
-features fit comfortably; the firmware sits at roughly 37% of the slot.
+features fit comfortably; the firmware sits at roughly 42% of the slot
+(~1.33 MB, static RAM ~15%), leaving room for Phase 2's remaining features.
 
 ### Interactive test console
 
@@ -183,6 +217,11 @@ OLED. `sim <gesture>` exercises the touch logic without the pad:
 - basics: `tap`, `double`, `triple`
 
 `touch` shows live IRQ, queue, live-level, sleep-arm and soothe diagnostics.
+Phase 2 commands: `web` (dashboard URL, mDNS, credentials source, portal
+state), `portal [on|off]` (open/close the `Pocket-Sensei-Setup` AP), `wifi
+reset` (forget NVS WiFi credentials and reboot), `heap` (heap, worker stack,
+`loopMaxGap`). `weather` now starts an async background fetch and returns
+immediately; the result logs arrive a moment later.
 
 ### Quick serial CLI example
 
@@ -199,6 +238,11 @@ night on          # force night screen
 night off
 stats
 reset
+web               # dashboard URL, mDNS, credentials source, portal state
+portal on         # open WiFi setup AP (Pocket-Sensei-Setup) for a phone
+portal off        # close it (STA stays connected)
+wifi reset        # forget NVS WiFi credentials and reboot into secrets.h
+heap              # free heap, worker stack, loopMaxGap
 ```
 
 ## Current status
@@ -212,6 +256,10 @@ reset
 - [x] Phase 1 serial verification: all 37 expressions render without crash; WiFi/NTP/weather/Christmas event; auto night mode at 20 s idle; inactivity sleep at 2 min; CLI commands (show/next/face/info/stats/mood/bond/weather/icon/event/night/sleep/wake/reset/touch/sim)
 - [x] Interrupt-driven touch input + fixed gesture tap count (all gesture branches verified with `sim` over serial)
 - [x] Live escalation verified with `sim`: rapid tapping 4 angry → 8 furious → 12 enraged → 16 livid; calm petting 4 cute → 6 love → 10 bliss → 15 euphoric; hold soothing 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric (10.5 s hold stays awake and lingers); double-tap + 10 s third-press hold sleeps with on-screen countdown + progress bar and per-second serial countdown; early release cancels; triple tap still works
+- [x] **Phase 2 Milestone 1** — built-in web dashboard (`web_ui.h`) + REST API, mDNS (`http://pocket-sensei.local/`), background network worker (HTTPS weather + WiFi scan), WiFi setup portal (`Pocket-Sensei-Setup`, captive DNS, 60 s offline fallback, auto-close on reconnect), NVS WiFi credentials overriding `secrets.h`, async weather/scan, non-blocking serial output (`serial_out`)
+- [x] Phase 2 verification (hardware): dashboard + mDNS + 50 KB page serve; REST API suite (status, expressions, next/auto, mood/bond, sim, weather, night/sleep/wake, event, reset, 404/favicon, malformed JSON); async weather (202, 409 while busy, ~1.6-2.9 s fetch, loop responsive) and async scan (202, 409, sorted/deduped results); portal open/close via web + CLI with STA kept up and AP visible as `Pocket-Sensei-Setup`; wrong-password 15 s timeout (portal stays open, saved creds unchanged, STA + mDNS recover); correct credentials saved to NVS + portal auto-close; `wifi reset` reboot into `secrets.h`; CLI regression; closed-console stress (loop gap +1 ms over 40 log-producing requests after the serial writer task fix)
+- [ ] Phase 2 hardware checks that need a second WiFi client on the setup AP: AP-side captive redirect / 202 / live countdown, and the 60 s offline auto-fallback + auto-close on reconnect (see [docs/TESTING.md](docs/TESTING.md) section 15)
+- [ ] Phase 2 remaining features: OTA update, Pomodoro/timer/alarms, to-do list, quotes/wisdom, expanded weather + AQI, pixel canvas, dice/8-ball/RPS, notification endpoint (see [docs/ROADMAP.md](docs/ROADMAP.md))
 - [ ] Phase 1 visual + physical touch check on the OLED (use [docs/TESTING.md](docs/TESTING.md))
 - [ ] Add project photos and wiring diagram
 

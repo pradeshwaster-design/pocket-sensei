@@ -1,5 +1,5 @@
 // =====================================================
-// Pocket Sensei - Phase 1 firmware
+// Pocket Sensei - firmware 0.2.0
 // ESP32-C3 desk companion
 //
 // Hardware:
@@ -21,22 +21,38 @@
 //   - Weather reaction + corner weather icon/temp for 6 s
 //   - Anti-burn-in drift, 400 kHz I2C, 25 fps face
 //   - Serial test CLI (type 'help')
+//
+// Phase 2 (this version):
+//   - Background network worker: HTTPS weather + WiFi scan run in their own
+//     FreeRTOS task, so the face loop, touch handling and web server never
+//     block on TLS or scans
+//   - Built-in web dashboard (http://pocket-sensei.local/) + REST API
+//   - WiFi setup portal (open AP "Pocket-Sensei-Setup", captive DNS) with
+//     credentials stored in NVS; opens automatically after 60 s offline
+//   - Non-blocking serial output (serial_out.h/.cpp): logs go through a ring
+//     buffer + writer task, so a closed/unread USB console can never stall
+//     the face, touch handling or web server
 // =====================================================
 
 #include <Arduino.h>
 #include <Wire.h>
 #include <U8g2lib.h>
 #include <WiFi.h>
-#include <HTTPClient.h>
-#include <WiFiClientSecure.h>
-#include <ArduinoJson.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
+#include <DNSServer.h>
 #include <Preferences.h>
+#include <ArduinoJson.h>
 #include <time.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "secrets.h"
 #include "face.h"
+#include "net_worker.h"
+#include "serial_out.h"
+#include "web_ui.h"
 
 // =====================================
 // PINS / LOCATION
@@ -80,6 +96,14 @@ const unsigned long BLINK_OPEN_MS      = 130;
 const unsigned long MOOD_DECAY_MS      = 300000; // 5 min
 const int BRIGHT_NORMAL = 180;
 const int BRIGHT_NIGHT  = 90;
+
+// Phase 2: web dashboard, mDNS and WiFi setup portal
+const char* const FW_VERSION = "0.2.0";
+const char* const MDNS_HOST = "pocket-sensei";              // http://pocket-sensei.local/
+const char* const PORTAL_SSID = "Pocket-Sensei-Setup";      // open setup AP
+const unsigned long WIFI_PORTAL_FALLBACK_MS = 60000;        // open setup AP after 60 s offline
+const unsigned long PORTAL_TRY_TIMEOUT_MS = 15000;          // joining new WiFi from portal
+const uint8_t SCAN_LIST_MAX = 12;
 
 // =====================================
 // STATE
@@ -240,6 +264,35 @@ int weatherCode = -1;
 bool wifiWasConnected = false;
 unsigned long lastWiFiAttempt = 0;
 unsigned long lastWeatherUpdate = 0;
+unsigned long weatherUpdatedAt = 0;   // millis of last successful fetch
+bool netWorkerReady = false;
+bool netBusy = false;                 // one background request at a time
+uint8_t netBusyType = NET_TASK_NONE;
+
+// WiFi credentials (NVS overrides compile-time secrets.h) + setup portal
+char staSsid[33] = "";
+char staPass[65] = "";
+bool usingStoredCreds = false;
+bool portalActive = false;            // setup AP + captive portal DNS are on
+bool portalTrying = false;            // attempting to join a network from portal
+bool portalAutoOpened = false;        // opened as a fallback, auto-closes on connect
+bool portalSuppressed = false;        // user closed portal -> no auto re-open this boot
+unsigned long portalTryStart = 0;
+char portalTrySsid[33] = "";
+char portalTryPass[65] = "";
+String portalMessage = "Setup portal is off";
+bool webServerStarted = false;
+bool mdnsStarted = false;
+unsigned long bootAt = 0;
+unsigned long offlineSince = 0;       // start of current offline stretch (for portal fallback)
+WebServer webServer(80);
+DNSServer dnsServer;
+struct ScanEntry { char ssid[33]; int8_t rssi; bool secure; };
+ScanEntry scanList[SCAN_LIST_MAX];
+uint8_t scanListCount = 0;
+bool scanListValid = false;
+unsigned long scanListAt = 0;
+char scanError[48] = "";
 
 // time cache
 bool timeValid = false;
@@ -251,6 +304,8 @@ unsigned long lastTimeRefresh = 0;
 // housekeeping
 unsigned long lastActivity = 0;
 unsigned long lastFrame = 0;
+unsigned long loopLastAt = 0;
+uint32_t loopMaxGapMs = 0;
 
 // forward declarations
 void saveState(bool force = false);
@@ -259,6 +314,15 @@ void startReaction(Expression e, unsigned long ms);
 void exitNightScreen();
 void enterSleep(const char* reason);
 void wakeUp();
+void handleScanResult(const NetResult& res);
+void startPortal(const char* reason, bool autoOpened);
+bool stopPortalByUser();
+bool startPortalTry(const String& ssid, const String& pass, String& err);
+bool requestWiFiScan(String& err);
+void setupWebServer();
+void ensureWebServerStarted();
+void printWebInfo();
+void printHeapInfo();
 
 // =====================================
 // SMALL HELPERS
@@ -297,7 +361,7 @@ void loadState() {
   lastSeenEpoch = prefs.getUInt("lastSeen", 0);
   mood = clampInt(mood, 0, 100);
   bond = clampInt(bond, 0, 100);
-  Serial.printf("State loaded: mood=%d bond=%d touches=%lu lastSeen=%lu\n",
+  Log.printf("State loaded: mood=%d bond=%d touches=%lu lastSeen=%lu\n",
                 mood, bond, (unsigned long)touches, (unsigned long)lastSeenEpoch);
 }
 
@@ -314,7 +378,7 @@ void applyOfflineDecay() {
       mood = clampInt(mood - (int)dec, 10, 100);
       if (mood != before) {
         stateDirty = true;
-        Serial.printf("Offline decay: %lu h away, mood %d -> %d\n", (unsigned long)hours, before, mood);
+        Log.printf("Offline decay: %lu h away, mood %d -> %d\n", (unsigned long)hours, before, mood);
       }
     }
   }
@@ -352,7 +416,7 @@ void refreshTimeCache() {
   if (!getLocalTime(&t, 5)) return;
   if (!timeValid) {
     timeValid = true;
-    Serial.printf("NTP synced: %02d-%02d-%04d %02d:%02d\n",
+    Log.printf("NTP synced: %02d-%02d-%04d %02d:%02d\n",
                   t.tm_mday, t.tm_mon + 1, t.tm_year + 1900, t.tm_hour, t.tm_min);
     applyOfflineDecay();
   }
@@ -372,7 +436,7 @@ void refreshTimeCache() {
   EventType prev = autoEvent;
   autoEvent = computeAutoEvent();
   if (autoEvent != prev) {
-    Serial.printf("Event: %s\n", eventName(autoEvent));
+    Log.printf("Event: %s\n", eventName(autoEvent));
   }
 }
 
@@ -405,7 +469,7 @@ void startReaction(Expression e, unsigned long ms) {
   reactionUntil = now + ms;
   holdUntil = reactionUntil;
   requestPose(e);
-  Serial.printf("Reaction: %s (%lu ms)\n", expressionName(e), ms);
+  Log.printf("Reaction: %s (%lu ms)\n", expressionName(e), ms);
 }
 
 Expression pickIdlePose(unsigned long now) {
@@ -496,7 +560,7 @@ void enterNightScreen(bool forced) {
   if (forced) nightForced = true;
   oled.setContrast(BRIGHT_NIGHT);
   lastActivity = now;
-  Serial.printf("Night mode on (%s)\n", forced ? "forced" : "idle at night");
+  Log.printf("Night mode on (%s)\n", forced ? "forced" : "idle at night");
 }
 
 void exitNightScreen() {
@@ -504,7 +568,7 @@ void exitNightScreen() {
   nightScreen = false;
   nightForced = false;
   if (!sleeping) oled.setContrast(BRIGHT_NORMAL);
-  Serial.println("Night mode off");
+  Log.println("Night mode off");
 }
 
 void enterSleep(const char* reason) {
@@ -526,7 +590,7 @@ void enterSleep(const char* reason) {
   blinkPhase = 0;
   oled.setContrast(BRIGHT_NORMAL);
   oled.setPowerSave(1);
-  Serial.printf("Sleeping (%s)\n", reason);
+  Log.printf("Sleeping (%s)\n", reason);
 }
 
 void wakeUp() {
@@ -594,62 +658,83 @@ Expression weatherReactionExpr(WeatherIcon wi) {
   }
 }
 
-bool updateWeather(bool triggerReaction) {
+// Weather runs in the background network task (net_worker.cpp), so a slow
+// HTTPS fetch never blocks the face loop, touch handling or the web server.
+// Only one network job is in flight at a time; the loop owns all app state.
+bool requestWeatherFetch(bool triggerReaction, bool manual) {
+  if (!netWorkerReady) {
+    if (manual) Log.println("Weather fetch FAILED (network worker not started)");
+    return false;
+  }
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Weather: no WiFi connection");
+    if (manual) {
+      Log.println("Weather: no WiFi connection");
+      Log.println("Weather fetch FAILED");
+    }
+    return false;
+  }
+  if (netBusy) {
+    if (manual) Log.println("Weather: fetch already in progress");
     return false;
   }
 
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient https;
+  NetRequest req = {};
+  req.type = NET_TASK_WEATHER;
+  req.triggerReaction = triggerReaction ? 1 : 0;
+  req.manual = manual ? 1 : 0;
+  req.lat = LATITUDE;
+  req.lon = LONGITUDE;
 
-  String url =
-    "https://api.open-meteo.com/v1/forecast"
-    "?latitude=" + String(LATITUDE, 4) +
-    "&longitude=" + String(LONGITUDE, 4) +
-    "&current=temperature_2m,weather_code";
-
-  bool ok = false;
-  if (https.begin(client, url)) {
-    https.setTimeout(8000);
-    int code = https.GET();
-    if (code == HTTP_CODE_OK) {
-      // getString() decodes chunked transfer encoding used by the API
-      String payload = https.getString();
-      JsonDocument doc;
-      DeserializationError error = deserializeJson(doc, payload);
-      if (!error &&
-          !doc["current"]["temperature_2m"].isNull() &&
-          !doc["current"]["weather_code"].isNull()) {
-        temperature = doc["current"]["temperature_2m"].as<float>();
-        weatherCode = doc["current"]["weather_code"].as<int>();
-        weatherAvailable = true;
-        realWeatherIcon = weatherIconFromCode(weatherCode);
-        weatherIcon = realWeatherIcon;
-        ok = true;
-        Serial.printf("Weather updated: %.1f C, code %d (%s)\n",
-                      temperature, weatherCode, getWeatherText());
-        if (triggerReaction) {
-          unsigned long now = millis();
-          Expression e = weatherReactionExpr(weatherIcon);
-          startReaction(e, WEATHER_REACTION_MS);
-          weatherOverlayUntil = now + WEATHER_REACTION_MS;
-          // glance toward the weather icon in the top-right corner
-          gazeTX = 4; gazeTY = -2;
-          nextSaccadeAt = now + WEATHER_REACTION_MS;
-          Serial.printf("Weather reaction: %s + %s icon, %.0f C\n",
-                        expressionName(e), getWeatherText(), temperature);
-        }
-      } else {
-        Serial.printf("Weather parse error: %s\n", error.c_str());
-      }
-    } else {
-      Serial.printf("Weather request failed: HTTP %d\n", code);
-    }
-    https.end();
+  netBusy = true;
+  netBusyType = NET_TASK_WEATHER;
+  if (!netWorkerSend(req)) {
+    netBusy = false;
+    netBusyType = NET_TASK_NONE;
+    if (manual) Log.println("Weather fetch FAILED (request queue)");
+    return false;
   }
-  return ok;
+  lastWeatherUpdate = millis();
+  if (manual) Log.println("Weather fetch started (async)...");
+  return true;
+}
+
+void handleWeatherResult(const NetResult& res) {
+  if (res.ok) {
+    temperature = res.temp;
+    weatherCode = res.code;
+    weatherAvailable = true;
+    realWeatherIcon = weatherIconFromCode(weatherCode);
+    weatherIcon = realWeatherIcon;
+    weatherUpdatedAt = millis();
+    Log.printf("Weather updated: %.1f C, code %d (%s)\n",
+                  temperature, weatherCode, getWeatherText());
+    if (res.triggerReaction) {
+      unsigned long now = millis();
+      Expression e = weatherReactionExpr(weatherIcon);
+      startReaction(e, WEATHER_REACTION_MS);
+      weatherOverlayUntil = now + WEATHER_REACTION_MS;
+      // glance toward the weather icon in the top-right corner
+      gazeTX = 4; gazeTY = -2;
+      nextSaccadeAt = now + WEATHER_REACTION_MS;
+      Log.printf("Weather reaction: %s + %s icon, %.0f C\n",
+                    expressionName(e), getWeatherText(), temperature);
+    }
+    if (res.manual) Log.println("Weather fetch OK");
+  } else {
+    if (res.error[0]) Log.println(res.error);
+    if (res.manual) Log.println("Weather fetch FAILED");
+  }
+}
+
+// Drain results from the background network worker (never blocks).
+void serviceNet() {
+  NetResult res;
+  while (netWorkerPoll(res)) {
+    if (res.type == NET_TASK_WEATHER) handleWeatherResult(res);
+    else if (res.type == NET_TASK_SCAN) handleScanResult(res);
+    netBusy = false;
+    netBusyType = NET_TASK_NONE;
+  }
 }
 
 // =====================================
@@ -764,7 +849,7 @@ void showExpression(Expression e, const char* source) {
   tapPending = false;
   tapCount = 0;
   requestPose(e);
-  Serial.printf("Expression: %s (%d/%d) [%s]\n",
+  Log.printf("Expression: %s (%d/%d) [%s]\n",
                 expressionName(e), (int)e, (int)EXPR_COUNT, source);
 }
 
@@ -801,7 +886,7 @@ void resumeAuto() {
   nextIdleAt = now + 600;
   nextSaccadeAt = now + 800;
   requestPose(EXPR_SMILE);
-  Serial.println("Auto idle mode");
+  Log.println("Auto idle mode");
 }
 
 void setLastGesture(const char* name) {
@@ -827,7 +912,7 @@ void endLiveMode(bool logIt) {
   if (liveMode == LIVE_NONE) return;
   if (logIt) {
     int idx = clampInt(liveLevel, 1, 4) - 1;
-    Serial.printf("Live %s ended at x%d (last level %s)\n",
+    Log.printf("Live %s ended at x%d (last level %s)\n",
                   liveMode == LIVE_RAPID ? "rapid" : "calm", liveTaps,
                   liveMode == LIVE_RAPID ? kRapidName[idx] : kCalmGesture[idx]);
   }
@@ -847,32 +932,32 @@ void applyLiveLevel(int level) {
     setLastGesture(kRapidName[idx]);
     if (liveLevel == 1) {
       addMood(-3);
-      Serial.printf("Live rapid x%d - angry! keep tapping: x8 furious, x12 enraged, x16 livid\n", liveTaps);
+      Log.printf("Live rapid x%d - angry! keep tapping: x8 furious, x12 enraged, x16 livid\n", liveTaps);
     } else if (liveLevel == 2) {
       addMood(-4);
-      Serial.printf("Escalated x%d - FURIOUS! keep tapping: x12 enraged, x16 livid\n", liveTaps);
+      Log.printf("Escalated x%d - FURIOUS! keep tapping: x12 enraged, x16 livid\n", liveTaps);
     } else if (liveLevel == 3) {
       addMood(-5);
-      Serial.printf("Escalated x%d - ENRAGED! keep tapping: x16 livid\n", liveTaps);
+      Log.printf("Escalated x%d - ENRAGED! keep tapping: x16 livid\n", liveTaps);
     } else {
       addMood(-6);
-      Serial.printf("Escalated x%d - LIVID!! (max anger)\n", liveTaps);
+      Log.printf("Escalated x%d - LIVID!! (max anger)\n", liveTaps);
     }
   } else {
     startReaction(kCalmExpr[idx], kCalmMs[idx]);
     setLastGesture(kCalmGesture[idx]);
     if (liveLevel == 1) {
       addMood(3); addBond(2);
-      Serial.printf("Live calm x%d - gentle pats (cute)! keep tapping: x6 love, x10 bliss, x15 euphoric\n", liveTaps);
+      Log.printf("Live calm x%d - gentle pats (cute)! keep tapping: x6 love, x10 bliss, x15 euphoric\n", liveTaps);
     } else if (liveLevel == 2) {
       addMood(3); addBond(1);
-      Serial.printf("Escalated x%d - petting (love, hearts)! keep tapping: x10 bliss, x15 euphoric\n", liveTaps);
+      Log.printf("Escalated x%d - petting (love, hearts)! keep tapping: x10 bliss, x15 euphoric\n", liveTaps);
     } else if (liveLevel == 3) {
       addMood(2); addBond(1);
-      Serial.printf("Escalated x%d - bliss! keep tapping: x15 euphoric\n", liveTaps);
+      Log.printf("Escalated x%d - bliss! keep tapping: x15 euphoric\n", liveTaps);
     } else {
       addMood(2); addBond(1);
-      Serial.printf("Escalated x%d - EUPHORIC!! (max soothing)\n", liveTaps);
+      Log.printf("Escalated x%d - EUPHORIC!! (max soothing)\n", liveTaps);
     }
   }
   stateDirty = true;
@@ -888,7 +973,7 @@ void enterLiveMode(LiveKind kind, int count, unsigned long avgGap) {
   tapCount = 0;
   touches += (uint32_t)liveTaps;
   stateDirty = true;
-  Serial.printf("Taps: x%d, avg gap %lu ms -> live %s (reacting now)\n",
+  Log.printf("Taps: x%d, avg gap %lu ms -> live %s (reacting now)\n",
                 liveTaps, avgGap, kind == LIVE_RAPID ? "rapid" : "calm");
   applyLiveLevel(1);
 }
@@ -940,7 +1025,7 @@ void serviceHoldSoothing(unsigned long now, unsigned long held) {
     addBond(1);
     stateDirty = true;
     saveState();
-    Serial.printf("Soothing escalated L%d - %s (held %.1f s)\n",
+    Log.printf("Soothing escalated L%d - %s (held %.1f s)\n",
                   want, kSootheName[want - 1], (double)held / 1000.0);
   }
   if (holdSoothingLevel >= 1 && holdSoothingLevel <= 4)
@@ -952,7 +1037,7 @@ void finishHoldSoothing(uint32_t ts, unsigned long held) {
   longPressFired = false;
   holdUntil = ts + kSootheLingerMs[lvl - 1];
   lastActivity = ts;
-  Serial.printf("Soothing released: %s after %.1f s (lingers %.1f s)\n",
+  Log.printf("Soothing released: %s after %.1f s (lingers %.1f s)\n",
                 kSootheName[lvl - 1], (double)held / 1000.0,
                 (double)kSootheLingerMs[lvl - 1] / 1000.0);
 }
@@ -974,13 +1059,13 @@ void triggerLongPress(uint32_t ts) {
   stateDirty = true;
   saveState();
   lastActivity = ts;
-  Serial.println("Long press - soothing: cute (hold 2.5 s love, 5 s bliss, 8 s euphoric)");
+  Log.println("Long press - soothing: cute (hold 2.5 s love, 5 s bliss, 8 s euphoric)");
 }
 
 void handleResolvedTaps(int n) {
   if (n <= 0) return;   // never treat an empty sequence as a gesture
   unsigned long avgGap = (n > 1) ? (lastTapAt - firstTapAt) / (unsigned long)(n - 1) : 0;
-  Serial.printf("Taps: x%d, avg gap %lu ms\n", n, avgGap);
+  Log.printf("Taps: x%d, avg gap %lu ms\n", n, avgGap);
 
   if (n == 1) {
     // single tap: toggle face <-> info (boop on returning to face)
@@ -990,11 +1075,11 @@ void handleResolvedTaps(int n) {
     reactionUntil = 0;
     if (screenMode == SCREEN_FACE) {
       screenMode = SCREEN_INFO;
-      Serial.println("Single tap - info screen");
+      Log.println("Single tap - info screen");
     } else {
       screenMode = SCREEN_FACE;
       requestPose(EXPR_SMILE);
-      Serial.println("Single tap - face (boop)");
+      Log.println("Single tap - face (boop)");
     }
     addMood(2);
     touches += 1;
@@ -1005,7 +1090,7 @@ void handleResolvedTaps(int n) {
     screenMode = SCREEN_FACE;
     static const Expression loveSet[] = { EXPR_LOVE, EXPR_LOVE, EXPR_KISS, EXPR_WINK, EXPR_CUTE, EXPR_SHY };
     startReaction(loveSet[random(0, 6)], 4000);
-    Serial.println("Double tap - love reaction");
+    Log.println("Double tap - love reaction");
     addMood(5);
     addBond(2);
     touches += 2;
@@ -1051,14 +1136,14 @@ void onTouchPress(uint32_t ts) {
     wakeUp();
     gestureConsumed = true;      // waking tap must not toggle screens / trigger gestures
     setLastGesture("wake");
-    Serial.println("Touched - woke from sleep");
+    Log.println("Touched - woke from sleep");
     return;
   }
   if (nightScreen || nightForced) {
     exitNightScreen();
     gestureConsumed = true;      // tap only exits night screen
     setLastGesture("night wake");
-    Serial.println("Night wake - night screen dismissed");
+    Log.println("Night wake - night screen dismissed");
     return;
   }
 
@@ -1097,7 +1182,7 @@ void onTouchRelease(uint32_t ts) {
     if (duration >= HOLD_SLEEP_MS) {
       setLastGesture("sleep");
       enterSleep("double-tap + hold 10s");
-      Serial.println("Sleep: double-tap + hold 10 s - forced sleep");
+      Log.println("Sleep: double-tap + hold 10 s - forced sleep");
     } else {
       holdUntil = 0;
       reactionUntil = 0;
@@ -1105,7 +1190,7 @@ void onTouchRelease(uint32_t ts) {
       lastActivity = ts;
       sleepArmLoggedSec = -1;
       setLastGesture("sleep-cancel");
-      Serial.printf("Sleep cancelled - released after %.1f s (need full 10 s hold)\n", (double)duration / 1000.0);
+      Log.printf("Sleep cancelled - released after %.1f s (need full 10 s hold)\n", (double)duration / 1000.0);
     }
     return;
   }
@@ -1114,7 +1199,7 @@ void onTouchRelease(uint32_t ts) {
     if (duration >= HOLD_SLEEP_MS) {
       setLastGesture("sleep");
       enterSleep("double-tap + hold 10s");
-      Serial.println("Sleep: double-tap + hold 10 s - forced sleep");
+      Log.println("Sleep: double-tap + hold 10 s - forced sleep");
     } else {
       holdUntil = 0;
       reactionUntil = 0;
@@ -1122,7 +1207,7 @@ void onTouchRelease(uint32_t ts) {
       lastActivity = ts;
       sleepArmLoggedSec = -1;
       setLastGesture("sleep-cancel");
-      Serial.printf("Sleep cancelled - released after %.1f s (need full 10 s hold)\n", (double)duration / 1000.0);
+      Log.printf("Sleep cancelled - released after %.1f s (need full 10 s hold)\n", (double)duration / 1000.0);
     }
     return;
   }
@@ -1183,7 +1268,7 @@ void serviceTouchHolds(unsigned long now) {
       gestureConsumed = true;
       setLastGesture("sleep");
       enterSleep("double-tap + hold 10s");
-      Serial.println("Sleep: double-tap + hold 10 s - forced sleep");
+      Log.println("Sleep: double-tap + hold 10 s - forced sleep");
     } else if (held >= SLEEP_ARM_MS) {
       sleepCandidate = false;
       sleepArmed = true;
@@ -1199,7 +1284,7 @@ void serviceTouchHolds(unsigned long now) {
       requestPose(EXPR_SLEEPY);
       setLastGesture("sleep-armed");
       sleepArmLoggedSec = (int)((HOLD_SLEEP_MS - held + 999UL) / 1000UL);
-      Serial.printf("Sleep armed - KEEP HOLDING %.1f s more to sleep (10 s total; watch the OLED countdown, release cancels)\n",
+      Log.printf("Sleep armed - KEEP HOLDING %.1f s more to sleep (10 s total; watch the OLED countdown, release cancels)\n",
                     (double)(HOLD_SLEEP_MS - held) / 1000.0);
     }
     return;
@@ -1212,12 +1297,12 @@ void serviceTouchHolds(unsigned long now) {
       gestureConsumed = true;
       setLastGesture("sleep");
       enterSleep("double-tap + hold 10s");
-      Serial.println("Sleep: double-tap + hold 10 s - forced sleep");
+      Log.println("Sleep: double-tap + hold 10 s - forced sleep");
     } else {
       int left = (int)((HOLD_SLEEP_MS - held + 999UL) / 1000UL);
       if (left != sleepArmLoggedSec) {
         sleepArmLoggedSec = left;
-        Serial.printf("Sleep countdown: %d s left (keep holding)\n", left);
+        Log.printf("Sleep countdown: %d s left (keep holding)\n", left);
       }
     }
     return;
@@ -1268,14 +1353,14 @@ void printTouchDebug() {
   portEXIT_CRITICAL(&touchMux);
   uint8_t used = touchQueueUsed();
   unsigned long now = millis();
-  Serial.printf("touch: pin=%d down=%d pending=%d taps=%d ring=%u irq=%lu dropped=%lu skipped=%lu\n",
+  Log.printf("touch: pin=%d down=%d pending=%d taps=%d ring=%u irq=%lu dropped=%lu skipped=%lu\n",
                 digitalRead(TOUCH_PIN) == HIGH ? 1 : 0, touchDown ? 1 : 0,
                 tapPending ? 1 : 0, tapCount, used,
                 (unsigned long)irq, (unsigned long)drops, (unsigned long)skips);
-  Serial.printf("touch: lastGesture=%s (%lu s ago) lastTapLen=%lu ms\n",
+  Log.printf("touch: lastGesture=%s (%lu s ago) lastTapLen=%lu ms\n",
                 lastGesture, lastGestureAt ? (now - lastGestureAt) / 1000UL : 0UL,
                 (unsigned long)lastTapDurationMs);
-  Serial.printf("touch: live=%s x%d lvl=%d sleepCand=%d sleepArmed=%d sootheLvl=%d\n",
+  Log.printf("touch: live=%s x%d lvl=%d sleepCand=%d sleepArmed=%d sootheLvl=%d\n",
                 liveMode == LIVE_RAPID ? "rapid" : (liveMode == LIVE_CALM ? "calm" : "none"),
                 liveTaps, liveLevel, sleepCandidate ? 1 : 0, sleepArmed ? 1 : 0, holdSoothingLevel);
 }
@@ -1288,75 +1373,279 @@ void scheduleSimTaps(int taps, unsigned long periodMs) {
     enqueueTouchEvent(pressAt, true);
     enqueueTouchEvent(pressAt + (uint32_t)SIM_TAP_LEN_MS, false);
   }
-  Serial.printf("Sim: queued %d tap(s), %lu ms apart\n", taps, periodMs);
+  Log.printf("Sim: queued %d tap(s), %lu ms apart\n", taps, periodMs);
+}
+
+// =====================================
+// SHARED COMMAND ACTIONS (CLI + web API)
+// =====================================
+// Queue a synthetic gesture into the same touch ring the ISR feeds.
+// Returns 1 = accepted, 0 = ignored because touch is busy, -1 = unknown
+// gesture. Serial output is identical to the Phase 1 CLI.
+int runSimGesture(const String& argRaw, String* reasonOut = nullptr) {
+  String arg = argRaw;
+  arg.trim();
+  arg.toLowerCase();
+  if (touchDown) {
+    if (reasonOut) *reasonOut = "Touch input is currently down";
+    Log.println("Sim ignored: touch input is currently down");
+    return 0;
+  }
+  if (touchQueueUsed() > 0) {
+    if (reasonOut) *reasonOut = "Touch events are still queued (try again in a second)";
+    Log.println("Sim ignored: touch events are still queued (try again in a second)");
+    return 0;
+  }
+  if (tapPending) flushPendingTaps();
+  endLiveMode(false);
+  if (sleeping) {
+    wakeUp();
+    Log.println("Sim: woke device first");
+  }
+  if (nightScreen || nightForced) {
+    exitNightScreen();
+    Log.println("Sim: exited night mode first");
+  }
+  screenMode = SCREEN_FACE;
+  if (arg == "tap") {
+    scheduleSimTaps(1, 0);
+  } else if (arg == "double") {
+    scheduleSimTaps(2, 180);
+  } else if (arg == "triple") {
+    scheduleSimTaps(3, 180);
+  } else if (arg == "pats") {
+    scheduleSimTaps(4, 240);      // live calm x4 -> cute
+  } else if (arg == "pet") {
+    scheduleSimTaps(6, 240);      // x4 cute -> x6 love
+  } else if (arg == "bliss") {
+    scheduleSimTaps(10, 240);     // x4 cute -> x6 love -> x10 bliss
+  } else if (arg == "euphoric") {
+    scheduleSimTaps(15, 240);     // x15 euphoric (max soothing)
+  } else if (arg == "rapid") {
+    scheduleSimTaps(5, 200);      // live rapid x4 -> angry
+  } else if (arg == "furious") {
+    scheduleSimTaps(8, 190);      // x4 angry -> x8 furious
+  } else if (arg == "enraged") {
+    scheduleSimTaps(12, 180);     // x4 angry -> x8 furious -> x12 enraged
+  } else if (arg == "livid") {
+    scheduleSimTaps(16, 170);     // ... -> x16 livid (max anger)
+  } else if (arg == "long") {
+    uint32_t base = (uint32_t)millis() + 40;
+    enqueueTouchEvent(base, true);
+    enqueueTouchEvent(base + 900, false);
+    Log.println("Sim: long press (held 0.9 s -> cute soothing, then lingers)");
+  } else if (arg == "soothe") {
+    // held past 10 s on purpose: hold soothing must never sleep (sleep needs double tap + hold)
+    uint32_t base = (uint32_t)millis() + 40;
+    enqueueTouchEvent(base, true);
+    enqueueTouchEvent(base + 10500, false);
+    Log.println("Sim: hold 10.5 s (cute -> love -> bliss -> euphoric; stays soothing past 10 s, never sleeps)");
+  } else if (arg == "cancel") {
+    // double tap + third press held 1.5 s then released: sleep cancelled
+    uint32_t base = (uint32_t)millis() + 40;
+    for (int i = 0; i < 2; i++) {
+      uint32_t pressAt = base + (uint32_t)(i * 180);
+      enqueueTouchEvent(pressAt, true);
+      enqueueTouchEvent(pressAt + (uint32_t)SIM_TAP_LEN_MS, false);
+    }
+    uint32_t holdAt = base + 360;
+    enqueueTouchEvent(holdAt, true);
+    enqueueTouchEvent(holdAt + 1500, false);
+    Log.println("Sim: double tap + hold third press 1.5 s then release (sleep cancelled)");
+  } else if (arg == "sleep") {
+    // double tap, then immediately press + hold the third press for 10.2 s
+    uint32_t base = (uint32_t)millis() + 40;
+    for (int i = 0; i < 2; i++) {
+      uint32_t pressAt = base + (uint32_t)(i * 180);
+      enqueueTouchEvent(pressAt, true);
+      enqueueTouchEvent(pressAt + (uint32_t)SIM_TAP_LEN_MS, false);
+    }
+    uint32_t holdAt = base + 360;   // 180 ms after 2nd press, inside the 380 ms window
+    enqueueTouchEvent(holdAt, true);
+    enqueueTouchEvent(holdAt + 10250, false);
+    Log.println("Sim: double tap + hold third press 10.2 s (sleeps at 10 s; send wake or tap to wake)");
+  } else {
+    if (reasonOut) *reasonOut = "Unknown sim gesture";
+    Log.println("Usage: sim <tap|double|triple|pats|pet|bliss|euphoric|rapid|furious|enraged|livid|long|soothe|cancel|sleep>");
+    return -1;
+  }
+  return 1;
+}
+
+// Force (or clear) the date-event overlay. Returns false for unknown names;
+// the caller decides whether to print the CLI usage line.
+bool applyEventOverride(const String& arg) {
+  if (arg == "auto") {
+    hasForcedEvent = false;
+    Log.printf("Event override cleared; auto event = %s\n", eventName(autoEvent));
+  } else if (arg == "off" || arg == "none") {
+    hasForcedEvent = true;
+    forcedEvent = EVT_NONE;
+    Log.println("Event overlay: off");
+  } else if (arg == "christmas" || arg == "xmas") {
+    hasForcedEvent = true;
+    forcedEvent = EVT_CHRISTMAS;
+    Log.println("Event overlay: Christmas (Santa hat)");
+  } else if (arg == "newyear" || arg == "new-year" || arg == "new_year") {
+    hasForcedEvent = true;
+    forcedEvent = EVT_NEWYEAR;
+    Log.println("Event overlay: New Year (fireworks)");
+  } else if (arg == "friday") {
+    hasForcedEvent = true;
+    forcedEvent = EVT_FRIDAY;
+    Log.println("Event overlay: Friday (Fri-yay!)");
+  } else if (arg == "monday") {
+    hasForcedEvent = true;
+    forcedEvent = EVT_MONDAY;
+    Log.println("Event overlay: Monday (Ugh, Mon)");
+  } else {
+    return false;
+  }
+  lastActivity = millis();
+  return true;
+}
+
+// Turn the forced night screen on, or clear the night screen. Log strings
+// match the Phase 1 'night' command.
+void setNightForced(bool on) {
+  if (on) {
+    enterNightScreen(true);
+  } else {
+    if (nightScreen || nightForced) {
+      nightScreen = false;
+      nightForced = false;
+      if (!sleeping) oled.setContrast(BRIGHT_NORMAL);
+      Log.println("Night mode off");
+    } else {
+      Log.println("Night mode already off");
+    }
+    lastActivity = millis();
+  }
+}
+
+void setMoodValue(int v) {
+  mood = clampInt(v, 0, 100);
+  stateDirty = true;
+  saveState(true);
+  Log.printf("Mood set to %d\n", mood);
+}
+
+void setBondValue(int v) {
+  bond = clampInt(v, 0, 100);
+  stateDirty = true;
+  saveState(true);
+  Log.printf("Bond set to %d\n", bond);
+}
+
+void resetProgress() {
+  mood = 70;
+  bond = 5;
+  touches = 0;
+  stateDirty = true;
+  saveState(true);
+  Log.println("Reset: mood=70 bond=5 touches=0");
 }
 
 void printHelp() {
-  Serial.println();
-  Serial.println("Pocket Sensei Phase 1 - serial commands:");
-  Serial.println("  help                        this help");
-  Serial.println("  list                        list all 37 expressions");
-  Serial.println("  show <n|name>               hold one expression (e.g. show 6, love, or just 6)");
-  Serial.println("  next                        next expression in the list");
-  Serial.println("  face | auto                 back to autonomous idle faces");
-  Serial.println("  info                        runtime state (pose, blink, mood, touch, wifi...)");
-  Serial.println("  stats                       mood / bond / touches");
-  Serial.println("  touch                       touch diagnostics (pin, IRQ count, queue, live state, last gesture)");
-  Serial.println("  sim <gesture>               test gestures without the pad (same event queue):");
-  Serial.println("                              tap, double, triple, cancel");
-  Serial.println("                              pats, pet, bliss, euphoric  (calm live escalation)");
-  Serial.println("                              rapid, furious, enraged, livid  (anger escalation)");
-  Serial.println("                              long, soothe  (hold-duration soothing)");
-  Serial.println("                              sleep  (double tap + hold third press 10 s)");
-  Serial.println("  mood <0-100>                set mood");
-  Serial.println("  bond <0-100>                set bond");
-  Serial.println("  weather                     fetch weather now + trigger reaction");
-  Serial.println("  event <christmas|newyear|friday|monday|off|auto>");
-  Serial.println("  icon <clear|cloudy|rain|snow|storm|fog|off>  weather reaction demo");
-  Serial.println("  night on | night off        force night screen on/off");
-  Serial.println("  sleep | wake                force OLED sleep / wake");
-  Serial.println("  reset                       reset mood=70 bond=5 touches=0");
-  Serial.println();
+  Log.println();
+  Log.println("Pocket Sensei Phase 1 - serial commands:");
+  Log.println("  help                        this help");
+  Log.println("  list                        list all 37 expressions");
+  Log.println("  show <n|name>               hold one expression (e.g. show 6, love, or just 6)");
+  Log.println("  next                        next expression in the list");
+  Log.println("  face | auto                 back to autonomous idle faces");
+  Log.println("  info                        runtime state (pose, blink, mood, touch, wifi...)");
+  Log.println("  stats                       mood / bond / touches");
+  Log.println("  touch                       touch diagnostics (pin, IRQ count, queue, live state, last gesture)");
+  Log.println("  sim <gesture>               test gestures without the pad (same event queue):");
+  Log.println("                              tap, double, triple, cancel");
+  Log.println("                              pats, pet, bliss, euphoric  (calm live escalation)");
+  Log.println("                              rapid, furious, enraged, livid  (anger escalation)");
+  Log.println("                              long, soothe  (hold-duration soothing)");
+  Log.println("                              sleep  (double tap + hold third press 10 s)");
+  Log.println("  mood <0-100>                set mood");
+  Log.println("  bond <0-100>                set bond");
+  Log.println("  weather                     fetch weather now in the background + trigger reaction");
+  Log.println("  event <christmas|newyear|friday|monday|off|auto>");
+  Log.println("  icon <clear|cloudy|rain|snow|storm|fog|off>  weather reaction demo");
+  Log.println("  night on | night off        force night screen on/off");
+  Log.println("  sleep | wake                force OLED sleep / wake");
+  Log.println("  reset                       reset mood=70 bond=5 touches=0");
+  Log.println("  web                         web dashboard URL, mDNS and portal status");
+  Log.println("  portal [on|off]             open/close WiFi setup portal (AP: Pocket-Sensei-Setup)");
+  Log.println("  wifi reset                  forget saved WiFi credentials and reboot");
+  Log.println("  heap                        free heap, worker stack and max loop gap");
+  Log.println();
 }
 
 void printExprList() {
-  Serial.printf("Expressions (%d):\n", (int)EXPR_COUNT);
+  Log.printf("Expressions (%d):\n", (int)EXPR_COUNT);
   for (int i = 0; i < (int)EXPR_COUNT; i++) {
-    Serial.printf("  %2d  %s\n", i, expressionName((Expression)i));
+    Log.printf("  %2d  %s\n", i, expressionName((Expression)i));
   }
 }
 
 void printStats() {
-  Serial.printf("stats: mood=%d bond=%d touches=%lu lastSeen=%lu\n",
+  Log.printf("stats: mood=%d bond=%d touches=%lu lastSeen=%lu\n",
                 mood, bond, (unsigned long)touches, (unsigned long)lastSeenEpoch);
 }
 
 void printInfo() {
   unsigned long now = millis();
   const char* scr = nightScreen ? "NIGHT" : (screenMode == SCREEN_INFO ? "INFO" : "FACE");
-  Serial.printf("info: screen=%s sleeping=%d nightForced=%d idle=%lu s\n",
+  Log.printf("info: screen=%s sleeping=%d nightForced=%d idle=%lu s\n",
                 scr, sleeping ? 1 : 0, nightForced ? 1 : 0, (now - lastActivity) / 1000UL);
-  Serial.printf("info: pose=%s target=%s blink=%d gaze=%d,%d\n",
+  Log.printf("info: pose=%s target=%s blink=%d gaze=%d,%d\n",
                 expressionName(pose), expressionName(hasPending ? pendingPose : pose),
                 currentBlink(now), (int)lroundf(gazeX), (int)lroundf(gazeY));
-  Serial.printf("info: mood=%d bond=%d touches=%lu hold=%s\n",
+  Log.printf("info: mood=%d bond=%d touches=%lu hold=%s\n",
                 mood, bond, (unsigned long)touches,
                 holdForever ? "forever" : (now < holdUntil ? "temp" : "none"));
-  Serial.printf("info: time=%s date=%s valid=%d hour=%d event=%s (auto=%s forced=%d)\n",
+  Log.printf("info: time=%s date=%s valid=%d hour=%d event=%s (auto=%s forced=%d)\n",
                 clockStr.c_str(), dateStr.c_str(), timeValid ? 1 : 0, curHour,
                 eventName(effectiveEvent()), eventName(autoEvent), hasForcedEvent ? 1 : 0);
-  Serial.printf("info: wifi=%d ip=%s rssi=%d weather=%d %.1fC %s icon=%d\n",
+  Log.printf("info: wifi=%d ip=%s rssi=%d weather=%d %.1fC %s icon=%d\n",
                 WiFi.status() == WL_CONNECTED ? 1 : 0,
                 WiFi.localIP().toString().c_str(), WiFi.RSSI(),
                 weatherAvailable ? 1 : 0, (double)temperature, getWeatherText(),
                 (int)weatherIcon);
-  Serial.printf("info: touch down=%d pending=%d taps=%d last=%s irq=%lu dropped=%lu\n",
+  Log.printf("info: touch down=%d pending=%d taps=%d last=%s irq=%lu dropped=%lu\n",
                 touchDown ? 1 : 0, tapPending ? 1 : 0, tapCount, lastGesture,
                 (unsigned long)touchIrqCount, (unsigned long)touchDrops);
-  Serial.printf("info: live=%s x%d lvl=%d sleepCand=%d sleepArmed=%d sootheLvl=%d\n",
+  Log.printf("info: live=%s x%d lvl=%d sleepCand=%d sleepArmed=%d sootheLvl=%d\n",
                 liveMode == LIVE_RAPID ? "rapid" : (liveMode == LIVE_CALM ? "calm" : "none"),
                 liveTaps, liveLevel, sleepCandidate ? 1 : 0, sleepArmed ? 1 : 0, holdSoothingLevel);
+  Log.printf("info: web=%d mdns=%d portal=%d portalAuto=%d portalTrying=%d creds=%s heap=%lu loopMaxGap=%lu\n",
+                webServerStarted ? 1 : 0, mdnsStarted ? 1 : 0, portalActive ? 1 : 0,
+                portalAutoOpened ? 1 : 0, portalTrying ? 1 : 0,
+                usingStoredCreds ? "nvs" : "secrets.h",
+                (unsigned long)ESP.getFreeHeap(), (unsigned long)loopMaxGapMs);
+}
 
+void printWebInfo() {
+  bool conn = WiFi.status() == WL_CONNECTED;
+  Log.printf("web: server=%d mdns=%d creds=%s ssid=\"%s\"\n",
+                webServerStarted ? 1 : 0, mdnsStarted ? 1 : 0,
+                usingStoredCreds ? "nvs" : "secrets.h", staSsid);
+  if (conn) {
+    Log.printf("web: dashboard http://%s/  (http://%s.local/)\n",
+                  WiFi.localIP().toString().c_str(), MDNS_HOST);
+  } else {
+    Log.println("web: dashboard unavailable (WiFi not connected; try 'portal on')");
+  }
+  if (portalActive) {
+    Log.printf("web: setup portal ON - join WiFi \"%s\" then open http://%s/  (%s)\n",
+                  PORTAL_SSID, WiFi.softAPIP().toString().c_str(), portalMessage.c_str());
+  } else {
+    Log.printf("web: setup portal off (%s)\n", portalMessage.c_str());
+  }
+}
+
+void printHeapInfo() {
+  Log.printf("heap: free=%lu minFree=%lu size=%lu maxAlloc=%lu netStackFree=%lu loopMaxGap=%lu ms\n",
+                (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMinFreeHeap(),
+                (unsigned long)ESP.getHeapSize(), (unsigned long)ESP.getMaxAllocHeap(),
+                (unsigned long)netWorkerStackFree(), (unsigned long)loopMaxGapMs);
 }
 
 void processCommand(String line) {
@@ -1376,7 +1665,7 @@ void processCommand(String line) {
   if (numeric) {
     Expression e;
     if (expressionFromName(cmd.c_str(), e)) showExpression(e, "show");
-    else Serial.printf("Unknown expression '%s' (0..%d, try 'list')\n", cmd.c_str(), (int)EXPR_COUNT - 1);
+    else Log.printf("Unknown expression '%s' (0..%d, try 'list')\n", cmd.c_str(), (int)EXPR_COUNT - 1);
     return;
   }
 
@@ -1386,12 +1675,12 @@ void processCommand(String line) {
     printExprList();
   } else if (cmd == "show") {
     if (arg.length() == 0) {
-      Serial.println("Usage: show <n|name>   (try 'list')");
+      Log.println("Usage: show <n|name>   (try 'list')");
       return;
     }
     Expression e;
     if (!expressionFromName(arg.c_str(), e)) {
-      Serial.printf("Unknown expression '%s' (try 'list')\n", arg.c_str());
+      Log.printf("Unknown expression '%s' (try 'list')\n", arg.c_str());
       return;
     }
     showExpression(e, "show");
@@ -1406,102 +1695,16 @@ void processCommand(String line) {
   } else if (cmd == "touch") {
     printTouchDebug();
   } else if (cmd == "sim") {
-    if (touchDown) {
-      Serial.println("Sim ignored: touch input is currently down");
-      return;
-    }
-    if (touchQueueUsed() > 0) {
-      Serial.println("Sim ignored: touch events are still queued (try again in a second)");
-      return;
-    }
-    if (tapPending) flushPendingTaps();
-    endLiveMode(false);
-    if (sleeping) {
-      wakeUp();
-      Serial.println("Sim: woke device first");
-    }
-    if (nightScreen || nightForced) {
-      exitNightScreen();
-      Serial.println("Sim: exited night mode first");
-    }
-    screenMode = SCREEN_FACE;
-    if (arg == "tap") {
-      scheduleSimTaps(1, 0);
-    } else if (arg == "double") {
-      scheduleSimTaps(2, 180);
-    } else if (arg == "triple") {
-      scheduleSimTaps(3, 180);
-    } else if (arg == "pats") {
-      scheduleSimTaps(4, 240);      // live calm x4 -> cute
-    } else if (arg == "pet") {
-      scheduleSimTaps(6, 240);      // x4 cute -> x6 love
-    } else if (arg == "bliss") {
-      scheduleSimTaps(10, 240);     // x4 cute -> x6 love -> x10 bliss
-    } else if (arg == "euphoric") {
-      scheduleSimTaps(15, 240);     // x15 euphoric (max soothing)
-    } else if (arg == "rapid") {
-      scheduleSimTaps(5, 200);      // live rapid x4 -> angry
-    } else if (arg == "furious") {
-      scheduleSimTaps(8, 190);      // x4 angry -> x8 furious
-    } else if (arg == "enraged") {
-      scheduleSimTaps(12, 180);     // x4 angry -> x8 furious -> x12 enraged
-    } else if (arg == "livid") {
-      scheduleSimTaps(16, 170);     // ... -> x16 livid (max anger)
-    } else if (arg == "long") {
-      uint32_t base = (uint32_t)millis() + 40;
-      enqueueTouchEvent(base, true);
-      enqueueTouchEvent(base + 900, false);
-      Serial.println("Sim: long press (held 0.9 s -> cute soothing, then lingers)");
-    } else if (arg == "soothe") {
-      // held past 10 s on purpose: hold soothing must never sleep (sleep needs double tap + hold)
-      uint32_t base = (uint32_t)millis() + 40;
-      enqueueTouchEvent(base, true);
-      enqueueTouchEvent(base + 10500, false);
-      Serial.println("Sim: hold 10.5 s (cute -> love -> bliss -> euphoric; stays soothing past 10 s, never sleeps)");
-    } else if (arg == "cancel") {
-      // double tap + third press held 1.5 s then released: sleep cancelled
-      uint32_t base = (uint32_t)millis() + 40;
-      for (int i = 0; i < 2; i++) {
-        uint32_t pressAt = base + (uint32_t)(i * 180);
-        enqueueTouchEvent(pressAt, true);
-        enqueueTouchEvent(pressAt + (uint32_t)SIM_TAP_LEN_MS, false);
-      }
-      uint32_t holdAt = base + 360;
-      enqueueTouchEvent(holdAt, true);
-      enqueueTouchEvent(holdAt + 1500, false);
-      Serial.println("Sim: double tap + hold third press 1.5 s then release (sleep cancelled)");
-    } else if (arg == "sleep") {
-      // double tap, then immediately press + hold the third press for 10.2 s
-      uint32_t base = (uint32_t)millis() + 40;
-      for (int i = 0; i < 2; i++) {
-        uint32_t pressAt = base + (uint32_t)(i * 180);
-        enqueueTouchEvent(pressAt, true);
-        enqueueTouchEvent(pressAt + (uint32_t)SIM_TAP_LEN_MS, false);
-      }
-      uint32_t holdAt = base + 360;   // 180 ms after 2nd press, inside the 380 ms window
-      enqueueTouchEvent(holdAt, true);
-      enqueueTouchEvent(holdAt + 10250, false);
-      Serial.println("Sim: double tap + hold third press 10.2 s (sleeps at 10 s; send wake or tap to wake)");
-    } else {
-      Serial.println("Usage: sim <tap|double|triple|pats|pet|bliss|euphoric|rapid|furious|enraged|livid|long|soothe|cancel|sleep>");
-    }
+    runSimGesture(arg);
   } else if (cmd == "mood") {
-    if (arg.length() == 0) { Serial.println("Usage: mood <0-100>"); return; }
-    mood = clampInt(arg.toInt(), 0, 100);
-    stateDirty = true;
-    saveState(true);
-    Serial.printf("Mood set to %d\n", mood);
+    if (arg.length() == 0) { Log.println("Usage: mood <0-100>"); return; }
+    setMoodValue(arg.toInt());
   } else if (cmd == "bond") {
-    if (arg.length() == 0) { Serial.println("Usage: bond <0-100>"); return; }
-    bond = clampInt(arg.toInt(), 0, 100);
-    stateDirty = true;
-    saveState(true);
-    Serial.printf("Bond set to %d\n", bond);
+    if (arg.length() == 0) { Log.println("Usage: bond <0-100>"); return; }
+    setBondValue(arg.toInt());
   } else if (cmd == "weather") {
     lastActivity = now;
-    bool ok = updateWeather(true);
-    Serial.printf("Weather fetch %s\n", ok ? "OK" : "FAILED");
-    lastWeatherUpdate = millis();
+    requestWeatherFetch(true, true);   // async; logs 'Weather fetch OK/FAILED' when done
   } else if (cmd == "icon") {
     WeatherIcon wi = WI_NONE;
     if (arg == "clear" || arg == "sun") wi = WI_CLEAR;
@@ -1513,11 +1716,11 @@ void processCommand(String line) {
     else if (arg == "off") {
       weatherOverlayUntil = 0;
       weatherIcon = realWeatherIcon;
-      Serial.println("Weather overlay cleared");
+      Log.println("Weather overlay cleared");
       lastActivity = now;
       return;
     } else {
-      Serial.println("Usage: icon <clear|cloudy|rain|snow|storm|fog|off>");
+      Log.println("Usage: icon <clear|cloudy|rain|snow|storm|fog|off>");
       return;
     }
     Expression e = weatherReactionExpr(wi);
@@ -1527,70 +1730,56 @@ void processCommand(String line) {
     gazeTX = 4; gazeTY = -2;
     nextSaccadeAt = millis() + WEATHER_REACTION_MS;
     lastActivity = millis();
-    Serial.printf("Weather demo: %s + %s icon\n", expressionName(e), arg.c_str());
+    Log.printf("Weather demo: %s + %s icon\n", expressionName(e), arg.c_str());
   } else if (cmd == "event") {
-    if (arg == "auto") {
-      hasForcedEvent = false;
-      Serial.printf("Event override cleared; auto event = %s\n", eventName(autoEvent));
-    } else if (arg == "off" || arg == "none") {
-      hasForcedEvent = true;
-      forcedEvent = EVT_NONE;
-      Serial.println("Event overlay: off");
-    } else if (arg == "christmas" || arg == "xmas") {
-      hasForcedEvent = true;
-      forcedEvent = EVT_CHRISTMAS;
-      Serial.println("Event overlay: Christmas (Santa hat)");
-    } else if (arg == "newyear" || arg == "new-year" || arg == "new_year") {
-      hasForcedEvent = true;
-      forcedEvent = EVT_NEWYEAR;
-      Serial.println("Event overlay: New Year (fireworks)");
-    } else if (arg == "friday") {
-      hasForcedEvent = true;
-      forcedEvent = EVT_FRIDAY;
-      Serial.println("Event overlay: Friday (Fri-yay!)");
-    } else if (arg == "monday") {
-      hasForcedEvent = true;
-      forcedEvent = EVT_MONDAY;
-      Serial.println("Event overlay: Monday (Ugh, Mon)");
-    } else {
-      Serial.println("Usage: event <christmas|newyear|friday|monday|off|auto>");
-      return;
-    }
-    lastActivity = now;
+    if (!applyEventOverride(arg))
+      Log.println("Usage: event <christmas|newyear|friday|monday|off|auto>");
   } else if (cmd == "night") {
-    if (arg == "on") {
-      enterNightScreen(true);
-    } else if (arg == "off") {
-      if (nightScreen || nightForced) {
-        nightScreen = false;
-        nightForced = false;
-        if (!sleeping) oled.setContrast(BRIGHT_NORMAL);
-        Serial.println("Night mode off");
-      } else {
-        Serial.println("Night mode already off");
-      }
-      lastActivity = now;
-    } else {
-      Serial.println("Usage: night on|off");
-    }
+    if (arg == "on") setNightForced(true);
+    else if (arg == "off") setNightForced(false);
+    else Log.println("Usage: night on|off");
   } else if (cmd == "sleep") {
     enterSleep("CLI");
   } else if (cmd == "wake") {
     if (sleeping) {
       wakeUp();
-      Serial.println("Woke (CLI)");
+      Log.println("Woke (CLI)");
     } else {
-      Serial.println("Already awake");
+      Log.println("Already awake");
     }
   } else if (cmd == "reset") {
-    mood = 70;
-    bond = 5;
-    touches = 0;
-    stateDirty = true;
-    saveState(true);
-    Serial.println("Reset: mood=70 bond=5 touches=0");
+    resetProgress();
+  } else if (cmd == "web") {
+    printWebInfo();
+  } else if (cmd == "portal") {
+    if (arg == "on") {
+      startPortal("CLI", false);
+    } else if (arg == "off") {
+      stopPortalByUser();
+    } else {
+      if (portalActive) {
+        Log.printf("portal: on (join WiFi \"%s\" then open http://%s/)\n",
+                      PORTAL_SSID, WiFi.softAPIP().toString().c_str());
+      } else {
+        Log.println("portal: off");
+      }
+      Log.println("Usage: portal on|off");
+    }
+  } else if (cmd == "wifi") {
+    if (arg == "reset") {
+      prefs.remove("wifi_ssid");
+      prefs.remove("wifi_pass");
+      Log.println("WiFi credentials cleared from NVS; rebooting...");
+      Log.flush();
+      delay(100);
+      ESP.restart();
+    } else {
+      Log.println("Usage: wifi reset");
+    }
+  } else if (cmd == "heap") {
+    printHeapInfo();
   } else if (arg.length() == 0 && cmd.length() > 0) {
-    Serial.printf("Unknown command '%s' (try 'help')\n", cmd.c_str());
+    Log.printf("Unknown command '%s' (try 'help')\n", cmd.c_str());
   }
 }
 
@@ -1611,42 +1800,945 @@ void handleSerial() {
 }
 
 // =====================================
-// WIFI
+// WIFI / MDNS / SETUP PORTAL
 // =====================================
-void startWiFi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  lastWiFiAttempt = millis();
+void copyStr(char* dst, size_t n, const char* src) {
+  if (!n) return;
+  if (!src) src = "";
+  strncpy(dst, src, n - 1);
+  dst[n - 1] = 0;
 }
 
-void maintainWiFi() {
-  unsigned long now = millis();
+// Credentials: NVS (saved by the setup portal) override secrets.h.
+void loadWiFiCreds() {
+  staSsid[0] = 0;
+  staPass[0] = 0;
+  usingStoredCreds = false;
+  String s = prefs.getString("wifi_ssid", "");
+  String p = prefs.getString("wifi_pass", "");
+  s.trim();
+  if (s.length() > 0 && s.length() <= 32) {
+    copyStr(staSsid, sizeof(staSsid), s.c_str());
+    copyStr(staPass, sizeof(staPass), p.c_str());
+    usingStoredCreds = true;
+  } else {
+    copyStr(staSsid, sizeof(staSsid), WIFI_SSID);
+    copyStr(staPass, sizeof(staPass), WIFI_PASS);
+  }
+  Log.printf("WiFi creds: %s (SSID \"%s\")\n", usingStoredCreds ? "NVS" : "secrets.h", staSsid);
+}
+
+void saveWiFiCreds(const char* ssid, const char* pass) {
+  prefs.putString("wifi_ssid", ssid);
+  prefs.putString("wifi_pass", pass);
+  copyStr(staSsid, sizeof(staSsid), ssid);
+  copyStr(staPass, sizeof(staPass), pass);
+  usingStoredCreds = true;
+}
+
+void startWiFi() {
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(false);     // single explicit retry every 30 s (no retry spam)
+  WiFi.setHostname(MDNS_HOST);
+  WiFi.begin(staSsid, staPass);
+  lastWiFiAttempt = millis();
+  offlineSince = lastWiFiAttempt;
+}
+
+void startMDNS() {
+  if (mdnsStarted) return;
+  if (MDNS.begin(MDNS_HOST)) {
+    MDNS.setInstanceName("Pocket Sensei");
+    MDNS.addService("http", "tcp", 80);
+    mdnsStarted = true;
+    Log.printf("mDNS: http://%s.local/\n", MDNS_HOST);
+  } else {
+    Log.println("mDNS: failed to start");
+  }
+}
+
+void stopMDNS() {
+  if (!mdnsStarted) return;
+  MDNS.end();
+  mdnsStarted = false;
+}
+
+// Open the setup AP + captive DNS. STA stays enabled so the saved network can
+// reconnect in the background (a fallback portal closes itself when it does).
+void startPortal(const char* reason, bool autoOpened) {
+  if (portalActive) {
+    if (!autoOpened) {
+      portalAutoOpened = false;
+      portalSuppressed = false;
+      portalMessage = "Setup portal is open";
+      Log.println("Portal: already open");
+    }
+    return;
+  }
+  WiFi.persistent(false);
+  unsigned long openAt = millis();
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(PORTAL_SSID);            // open AP on purpose: local setup only
+  delay(20);
+  IPAddress apIP = WiFi.softAPIP();
+  dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
+  dnsServer.start(53, "*", apIP);
+  unsigned long openMs = millis() - openAt;
+  if (openMs >= 250) Log.printf("Portal: open took %lu ms (WiFi driver)\n", openMs);
+  portalActive = true;
+  portalTrying = false;
+  portalAutoOpened = autoOpened;
+  portalSuppressed = false;
+  portalMessage = "Setup portal is open";
+  ensureWebServerStarted();
+  Log.printf("Portal: setup AP \"%s\" open at http://%s/ (%s)\n",
+                PORTAL_SSID, apIP.toString().c_str(), reason);
+}
+
+bool stopPortalByUser() {
+  if (!portalActive) {
+    portalMessage = "Setup portal is already off";
+    Log.println("Portal: already off");
+    return false;
+  }
+  bool wasConnected = (WiFi.status() == WL_CONNECTED);
+  portalActive = false;
+  portalTrying = false;
+  portalAutoOpened = false;
+  portalSuppressed = true;        // never auto re-open this boot after a manual close
+  memset(portalTryPass, 0, sizeof(portalTryPass));
+  unsigned long closeAt = millis();
+  dnsServer.stop();
+  WiFi.softAPdisconnect(true);    // drops the AP interface only; STA stays enabled
+  unsigned long closeMs = millis() - closeAt;
+  if (closeMs >= 250) Log.printf("Portal: close took %lu ms (WiFi driver)\n", closeMs);
+  if (wasConnected) {
+    portalMessage = "Setup portal closed";
+    Log.println("Portal: setup AP closed (still connected to saved WiFi)");
+    // If dropping the AP interface also drops the STA link, reconnect at once.
+    lastWiFiAttempt = millis() - WIFI_RETRY_INTERVAL;
+    offlineSince = millis();
+  } else {
+    portalMessage = "Setup portal closed; reconnecting to saved WiFi";
+    Log.println("Portal: setup AP closed; retrying saved WiFi...");
+    wifiWasConnected = false;
+    stopMDNS();
+    WiFi.disconnect(false);
+    delay(20);
+    WiFi.begin(staSsid, staPass);
+    lastWiFiAttempt = millis();
+    offlineSince = lastWiFiAttempt;
+  }
+  return true;
+}
+
+// Try to join a new network from the portal without dropping the AP.
+bool startPortalTry(const String& ssidIn, const String& pass, String& err) {
+  String ssid = ssidIn;
+  ssid.trim();
+  if (!portalActive) { err = "Open the setup portal first"; return false; }
+  if (portalTrying) { err = "Already trying to join a network"; return false; }
+  if (ssid.length() == 0 || ssid.length() > 32) { err = "SSID must be 1-32 characters"; return false; }
+  if (pass.length() > 64) { err = "Password must be at most 64 characters"; return false; }
+  if (pass.length() > 0 && pass.length() < 8) {
+    err = "Password must be empty (open network) or at least 8 characters";
+    return false;
+  }
+
+  copyStr(portalTrySsid, sizeof(portalTrySsid), ssid.c_str());
+  copyStr(portalTryPass, sizeof(portalTryPass), pass.c_str());
+  portalTrying = true;
+  portalTryStart = millis();
+  portalMessage = "Connecting to \"" + ssid + "\"...";
+  wifiWasConnected = false;
+  stopMDNS();
+  // Drop the old STA association without touching the AP, then try new creds.
+  WiFi.persistent(false);
+  WiFi.disconnect(false);
+  delay(20);
+  WiFi.begin(portalTrySsid, portalTryPass);
+  lastWiFiAttempt = portalTryStart;
+  Log.printf("Portal: trying to join \"%s\"...\n", portalTrySsid);
+  return true;
+}
+
+// Called every loop while the portal is open: completes or times out a join.
+void servicePortal(unsigned long now) {
+  if (!portalActive || !portalTrying) return;
 
   if (WiFi.status() == WL_CONNECTED) {
+    portalTrying = false;
+    saveWiFiCreds(portalTrySsid, portalTryPass);
+    String joined(portalTrySsid);
+    memset(portalTryPass, 0, sizeof(portalTryPass));
+    portalActive = false;
+    portalAutoOpened = false;
+    portalSuppressed = false;
+    dnsServer.stop();
+    WiFi.softAPdisconnect(true);
+    portalMessage = "Connected to \"" + joined + "\". Portal closed.";
+    Log.printf("Portal: joined \"%s\"; credentials saved to NVS (portal closed)\n", staSsid);
+    wifiWasConnected = false;     // maintainWiFi logs it + starts mDNS/web/weather
+    offlineSince = 0;
+    // If leaving AP_STA drops the fresh link, retry the new creds immediately.
+    lastWiFiAttempt = millis() - WIFI_RETRY_INTERVAL;
+    return;
+  }
+
+  if ((long)(now - portalTryStart) >= (long)PORTAL_TRY_TIMEOUT_MS) {
+    portalTrying = false;
+    String failed(portalTrySsid);
+    memset(portalTryPass, 0, sizeof(portalTryPass));
+    portalMessage = "Could not join \"" + failed + "\" (timeout). Check the password and try again.";
+    Log.printf("Portal: could not join \"%s\" (timeout); saved credentials unchanged\n", failed.c_str());
+    wifiWasConnected = false;
+    stopMDNS();
+    // Return to the saved network in the background while the portal stays up.
+    WiFi.persistent(false);
+    WiFi.disconnect(false);
+    delay(20);
+    WiFi.begin(staSsid, staPass);
+    lastWiFiAttempt = millis();
+    offlineSince = 0;   // maintainWiFi restarts the fallback countdown if still offline
+  }
+}
+
+void maintainWiFi(unsigned long now) {
+  if (WiFi.status() == WL_CONNECTED) {
+    offlineSince = 0;
     if (!wifiWasConnected) {
       wifiWasConnected = true;
-      Serial.printf("WiFi connected: IP=%s  RSSI=%d dBm\n",
+      Log.printf("WiFi connected: IP=%s  RSSI=%d dBm\n",
                     WiFi.localIP().toString().c_str(), WiFi.RSSI());
       configTime(19800, 0, "pool.ntp.org", "time.google.com");
       lastTimeRefresh = 0;   // refresh clock as soon as NTP answers
-      updateWeather(true);
+      ensureWebServerStarted();
+      startMDNS();
+      requestWeatherFetch(true, false);
       lastWeatherUpdate = now;
+    }
+    // A fallback portal closes itself once the saved network is back.
+    if (portalActive && !portalTrying && portalAutoOpened) {
+      portalActive = false;
+      portalAutoOpened = false;
+      dnsServer.stop();
+      WiFi.softAPdisconnect(true);
+      portalMessage = "WiFi connected. Portal closed.";
+      Log.println("Portal: closed automatically (WiFi connected)");
     }
     return;
   }
 
+  // A portal join attempt owns the STA while it runs (servicePortal handles it).
+  if (portalTrying) return;
+
   if (wifiWasConnected) {
     wifiWasConnected = false;
-    Serial.println("WiFi connection lost");
+    Log.println("WiFi connection lost");
+    stopMDNS();
+    offlineSince = now;
+  }
+  if (offlineSince == 0) offlineSince = now;
+
+  // No WiFi for 60 s -> open the setup portal on its own (once per boot unless suppressed).
+  if (!portalActive && !portalSuppressed &&
+      (long)(now - offlineSince) >= (long)WIFI_PORTAL_FALLBACK_MS) {
+    startPortal("no WiFi link for 60 s, auto fallback", true);
   }
 
-  if (now - lastWiFiAttempt >= WIFI_RETRY_INTERVAL) {
+  if ((long)(now - lastWiFiAttempt) >= (long)WIFI_RETRY_INTERVAL) {
     lastWiFiAttempt = now;
-    Serial.println("WiFi retry...");
-    WiFi.disconnect();
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    Log.println("WiFi retry...");
+    WiFi.disconnect(false);
+    delay(10);
+    WiFi.begin(staSsid, staPass);
   }
+}
+
+// Ask the background worker for a WiFi scan (runs off the main loop).
+bool requestWiFiScan(String& err) {
+  if (!netWorkerReady) { err = "Network worker not ready"; return false; }
+  if (netBusy) {
+    if (netBusyType == NET_TASK_SCAN) err = "Scan already in progress";
+    else err = "Weather fetch in progress, try again shortly";
+    return false;
+  }
+  NetRequest req = {};
+  req.type = NET_TASK_SCAN;
+  netBusy = true;
+  netBusyType = NET_TASK_SCAN;
+  if (!netWorkerSend(req)) {
+    netBusy = false;
+    netBusyType = NET_TASK_NONE;
+    err = "Scan request queue failed";
+    return false;
+  }
+  return true;
+}
+
+// Copy scan results out of the WiFi driver (loop context), dedupe by SSID
+// (strongest RSSI wins), sort strongest first and keep the top entries.
+void handleScanResult(const NetResult& res) {
+  if (!res.ok) {
+    WiFi.scanDelete();
+    copyStr(scanError, sizeof(scanError), res.error[0] ? res.error : "WiFi scan failed");
+    Log.println(scanError);
+    return;
+  }
+  static ScanEntry all[NET_SCAN_READ_MAX];
+  uint8_t nAll = 0;
+  int n = (int)res.scanCount;
+  if (n > (int)NET_SCAN_READ_MAX) n = NET_SCAN_READ_MAX;
+  for (int i = 0; i < n; i++) {
+    String s = WiFi.SSID(i);
+    if (s.length() == 0 || s.length() > 32) continue;
+    if (s == PORTAL_SSID) continue;
+    int rssi = WiFi.RSSI(i);
+    bool secure = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+    int found = -1;
+    for (uint8_t j = 0; j < nAll; j++) {
+      if (strcmp(all[j].ssid, s.c_str()) == 0) { found = j; break; }
+    }
+    if (found >= 0) {
+      if (rssi > all[found].rssi) { all[found].rssi = (int8_t)rssi; all[found].secure = secure; }
+      continue;
+    }
+    if (nAll < NET_SCAN_READ_MAX) {
+      copyStr(all[nAll].ssid, sizeof(all[nAll].ssid), s.c_str());
+      all[nAll].rssi = (int8_t)clampInt(rssi, -128, 0);
+      all[nAll].secure = secure;
+      nAll++;
+    }
+  }
+  WiFi.scanDelete();
+  for (uint8_t i = 1; i < nAll; i++) {   // insertion sort: strongest first
+    ScanEntry key = all[i];
+    int j = (int)i - 1;
+    while (j >= 0 && all[j].rssi < key.rssi) { all[j + 1] = all[j]; j--; }
+    all[j + 1] = key;
+  }
+  scanListCount = nAll > SCAN_LIST_MAX ? SCAN_LIST_MAX : nAll;
+  for (uint8_t i = 0; i < scanListCount; i++) scanList[i] = all[i];
+  scanError[0] = 0;
+  scanListValid = true;
+  scanListAt = millis();
+  Log.printf("WiFi scan: %u network(s)\n", (unsigned)scanListCount);
+}
+
+// =====================================
+// WEB DASHBOARD / REST API
+// =====================================
+// All handlers run in loop() context (webServer.handleClient()), so they can
+// touch app state directly. Request bodies are small JSON objects; plain
+// query/form arguments are accepted too for easy curl testing.
+
+bool parseJsonBody(JsonDocument& doc) {
+  if (!webServer.hasArg("plain")) return false;
+  String body = webServer.arg("plain");
+  if (body.length() == 0) return false;
+  DeserializationError err = deserializeJson(doc, body);
+  return !err && doc.is<JsonObject>();
+}
+
+bool reqHas(JsonObject obj, const char* key) {
+  if (!obj.isNull() && !obj[key].isNull()) return true;
+  return webServer.hasArg(key);
+}
+
+String reqStr(JsonObject obj, const char* key, const char* def = "") {
+  if (!obj.isNull() && !obj[key].isNull()) {
+    JsonVariant v = obj[key];
+    if (v.is<const char*>()) return String(v.as<const char*>());
+    return v.as<String>();
+  }
+  if (webServer.hasArg(key)) return webServer.arg(key);
+  return String(def);
+}
+
+bool parseLongStrict(const String& sIn, long& out) {
+  String s = sIn;
+  s.trim();
+  if (s.length() == 0 || s.length() > 12) return false;
+  char* end = nullptr;
+  long v = strtol(s.c_str(), &end, 10);
+  if (!end || *end != 0) return false;
+  out = v;
+  return true;
+}
+
+long reqLong(JsonObject obj, const char* key, long def, bool* ok = nullptr) {
+  if (ok) *ok = false;
+  if (!obj.isNull() && !obj[key].isNull()) {
+    JsonVariant v = obj[key];
+    if (v.is<const char*>()) {
+      long out;
+      if (parseLongStrict(String(v.as<const char*>()), out)) { if (ok) *ok = true; return out; }
+      return def;
+    }
+    if (v.is<bool>()) { if (ok) *ok = true; return v.as<bool>() ? 1 : 0; }
+    if (v.is<float>() || v.is<double>() || v.is<int>() || v.is<long>() || v.is<long long>()) {
+      double d = v.as<double>();
+      if (d != (double)(long)d) return def;   // reject fractions
+      if (ok) *ok = true;
+      return (long)d;
+    }
+    return def;
+  }
+  if (webServer.hasArg(key)) {
+    long out;
+    if (parseLongStrict(webServer.arg(key), out)) { if (ok) *ok = true; return out; }
+  }
+  return def;
+}
+
+bool parseBoolText(const String& sIn, bool& out) {
+  String s = sIn;
+  s.trim();
+  s.toLowerCase();
+  if (s == "1" || s == "true" || s == "on" || s == "yes") { out = true; return true; }
+  if (s == "0" || s == "false" || s == "off" || s == "no" || s == "none") { out = false; return true; }
+  return false;
+}
+
+bool reqBool(JsonObject obj, const char* key, bool def, bool* ok = nullptr) {
+  if (ok) *ok = false;
+  if (!obj.isNull() && !obj[key].isNull()) {
+    JsonVariant v = obj[key];
+    if (v.is<bool>()) { if (ok) *ok = true; return v.as<bool>(); }
+    if (v.is<const char*>()) {
+      bool b;
+      if (parseBoolText(String(v.as<const char*>()), b)) { if (ok) *ok = true; return b; }
+      return def;
+    }
+    if (v.is<float>() || v.is<double>() || v.is<int>() || v.is<long>() || v.is<long long>()) {
+      if (ok) *ok = true;
+      return v.as<double>() != 0.0;
+    }
+    return def;
+  }
+  if (webServer.hasArg(key)) {
+    bool b;
+    if (parseBoolText(webServer.arg(key), b)) { if (ok) *ok = true; return b; }
+  }
+  return def;
+}
+
+void sendJsonDoc(JsonDocument& doc, int code = 200) {
+  size_t n = measureJson(doc);
+  String out;
+  out.reserve(n + 1);
+  serializeJson(doc, out);
+  webServer.sendHeader("Cache-Control", "no-store");
+  webServer.send(code, "application/json", out);
+}
+
+void sendJsonError(int code, const char* msg) {
+  JsonDocument doc;
+  doc["ok"] = false;
+  doc["error"] = msg;
+  sendJsonDoc(doc, code);
+}
+
+void buildStatusJson(JsonDocument& doc) {
+  unsigned long t = millis();
+  bool connected = WiFi.status() == WL_CONNECTED;
+  doc["ok"] = true;
+  doc["fw"] = FW_VERSION;
+  doc["uptimeMs"] = t;
+  doc["mood"] = mood;
+  doc["bond"] = bond;
+  doc["touches"] = touches;
+  doc["time"] = clockStr;
+  doc["date"] = dateStr;
+  doc["timeValid"] = timeValid;
+  doc["hour"] = curHour;
+  doc["event"] = eventName(effectiveEvent());
+  doc["autoEvent"] = eventName(autoEvent);
+  doc["eventForced"] = hasForcedEvent;
+
+  JsonObject o = doc["oled"].to<JsonObject>();
+  o["screen"] = nightScreen ? "night" : (screenMode == SCREEN_INFO ? "info" : "face");
+  o["sleeping"] = sleeping;
+  o["nightForced"] = nightForced;
+  o["nightHour"] = isNightHour();
+  Expression target = targetExpression();
+  o["pose"] = expressionName(pose);
+  o["poseIndex"] = (int)pose;
+  o["target"] = expressionName(target);
+  o["targetIndex"] = (int)target;
+  o["hold"] = holdForever ? "forever" : (t < holdUntil ? "temp" : "none");
+  o["idleSec"] = (lastActivity <= t) ? (t - lastActivity) / 1000UL : 0UL;
+
+  JsonObject tr = doc["touch"].to<JsonObject>();
+  tr["down"] = touchDown;
+  tr["tapPending"] = tapPending;
+  tr["tapCount"] = tapCount;
+  tr["lastGesture"] = lastGesture;
+  tr["lastGestureAgeMs"] = lastGestureAt ? (uint32_t)(t - lastGestureAt) : 0;
+  tr["irq"] = (uint32_t)touchIrqCount;
+  tr["dropped"] = (uint32_t)touchDrops;
+  tr["live"] = liveMode == LIVE_RAPID ? "rapid" : (liveMode == LIVE_CALM ? "calm" : "none");
+  tr["liveTaps"] = liveTaps;
+  tr["liveLevel"] = liveLevel;
+  tr["sleepArmed"] = sleepArmed;
+  tr["sootheLevel"] = holdSoothingLevel;
+
+  JsonObject w = doc["weather"].to<JsonObject>();
+  w["available"] = weatherAvailable;
+  w["tempC"] = temperature;
+  w["code"] = weatherCode;
+  w["text"] = getWeatherText();
+  w["icon"] = (int)weatherIcon;
+  w["busy"] = (netBusy && netBusyType == NET_TASK_WEATHER);
+  w["updatedAgeMs"] = (weatherAvailable && weatherUpdatedAt != 0) ? (long)(t - weatherUpdatedAt) : -1L;
+  long nextMs = (long)WEATHER_INTERVAL - (long)(t - lastWeatherUpdate);
+  w["nextInMs"] = nextMs < 0 ? 0L : nextMs;
+
+  JsonObject n = doc["net"].to<JsonObject>();
+  n["busy"] = netBusy;
+  n["task"] = netBusyType == NET_TASK_WEATHER ? "weather" : (netBusyType == NET_TASK_SCAN ? "scan" : "none");
+  n["worker"] = netWorkerReady;
+  n["scanning"] = (netBusy && netBusyType == NET_TASK_SCAN);
+
+  JsonObject wf = doc["wifi"].to<JsonObject>();
+  wf["connected"] = connected;
+  wf["ip"] = connected ? WiFi.localIP().toString() : String("");
+  wf["ssid"] = connected ? WiFi.SSID() : String("");
+  wf["rssi"] = connected ? WiFi.RSSI() : 0;
+  wf["mdns"] = mdnsStarted;
+  wf["hostname"] = MDNS_HOST;
+  wf["web"] = webServerStarted;
+  wf["credsFromNvs"] = usingStoredCreds;
+  wf["configuredSsid"] = String(staSsid);
+
+  JsonObject p = doc["portal"].to<JsonObject>();
+  p["active"] = portalActive;
+  p["trying"] = portalTrying;
+  p["autoOpened"] = portalAutoOpened;
+  p["suppressed"] = portalSuppressed;
+  p["ssid"] = PORTAL_SSID;
+  p["ip"] = portalActive ? WiFi.softAPIP().toString() : String("192.168.4.1");
+  p["clients"] = portalActive ? WiFi.softAPgetStationNum() : 0;
+  p["message"] = portalMessage;
+  p["trySsid"] = portalTrying ? String(portalTrySsid) : String("");
+  long leftMs = 0;
+  if (portalTrying) {
+    leftMs = (long)PORTAL_TRY_TIMEOUT_MS - (long)(t - portalTryStart);
+    if (leftMs < 0) leftMs = 0;
+  }
+  p["trySecLeft"] = (leftMs + 999) / 1000;
+
+  JsonObject d = doc["diag"].to<JsonObject>();
+  d["freeHeap"] = ESP.getFreeHeap();
+  d["minFreeHeap"] = ESP.getMinFreeHeap();
+  d["heapSize"] = ESP.getHeapSize();
+  d["maxAllocHeap"] = ESP.getMaxAllocHeap();
+  d["loopMaxGapMs"] = loopMaxGapMs;
+  d["netStackFree"] = netWorkerStackFree();
+  d["scanResults"] = scanListCount;
+}
+
+// ----- page -----
+void handleWebRoot() {
+  webServer.sendHeader("Cache-Control", "no-cache");
+  webServer.send_P(200, "text/html; charset=utf-8", WEB_UI_HTML);
+}
+
+void handleWebNotFound() {
+  String uri = webServer.uri();
+  if (uri.startsWith("/api/")) {
+    sendJsonError(404, "Unknown API endpoint");
+    return;
+  }
+  if (uri == "/favicon.ico") {
+    webServer.send(204, "text/plain", "");
+    return;
+  }
+  // Captive portal: only redirect clients that arrived over the setup AP, so
+  // a browser on the home WiFi is never bounced to 192.168.4.1.
+  bool viaAp = false;
+  if (portalActive && (WiFi.getMode() & WIFI_MODE_AP)) {
+    viaAp = (webServer.client().localIP() == WiFi.softAPIP());
+  }
+  if (viaAp) {
+    String loc = "http://" + WiFi.softAPIP().toString() + "/";
+    webServer.sendHeader("Location", loc, true);
+    webServer.send(302, "text/plain", "");
+    return;
+  }
+  webServer.sendHeader("Location", "/", true);
+  webServer.send(302, "text/plain", "");
+}
+
+// ----- status / expressions -----
+void handleApiStatus() {
+  JsonDocument doc;
+  buildStatusJson(doc);
+  sendJsonDoc(doc);
+}
+
+void handleApiExpressions() {
+  JsonDocument doc;
+  doc["ok"] = true;
+  doc["count"] = (int)EXPR_COUNT;
+  JsonArray arr = doc["expressions"].to<JsonArray>();
+  for (int i = 0; i < (int)EXPR_COUNT; i++) {
+    JsonObject o = arr.add<JsonObject>();
+    o["index"] = i;
+    o["name"] = expressionName((Expression)i);
+  }
+  sendJsonDoc(doc);
+}
+
+void handleApiExpression() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  Expression e = EXPR_NEUTRAL;
+  bool found = false;
+  if (reqHas(obj, "name")) {
+    String name = reqStr(obj, "name");
+    name.trim();
+    found = (name.length() > 0) && expressionFromName(name.c_str(), e);
+  } else if (reqHas(obj, "index")) {
+    bool ok = false;
+    long idx = reqLong(obj, "index", -1, &ok);
+    if (ok && idx >= 0 && idx < (long)EXPR_COUNT) {
+      e = (Expression)idx;
+      found = true;
+    }
+  } else {
+    sendJsonError(400, "Missing expression name or index");
+    return;
+  }
+  if (!found) {
+    sendJsonError(400, "Unknown expression (use name or index 0-36)");
+    return;
+  }
+  showExpression(e, "web");
+  JsonDocument out;
+  out["ok"] = true;
+  out["expression"] = expressionName(e);
+  out["index"] = (int)e;
+  out["target"] = expressionName(targetExpression());
+  sendJsonDoc(out);
+}
+
+void handleApiNext() {
+  nextExpressionStep();
+  JsonDocument out;
+  out["ok"] = true;
+  Expression e = targetExpression();
+  out["expression"] = expressionName(e);
+  out["index"] = (int)e;
+  sendJsonDoc(out);
+}
+
+void handleApiAuto() {
+  resumeAuto();
+  JsonDocument out;
+  out["ok"] = true;
+  out["mode"] = "auto";
+  sendJsonDoc(out);
+}
+
+void handleApiMood() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  bool ok = false;
+  long v = reqLong(obj, "value", -1, &ok);
+  if (!reqHas(obj, "value") || !ok || v < 0 || v > 100) {
+    sendJsonError(400, "value must be an integer 0-100");
+    return;
+  }
+  setMoodValue((int)v);
+  JsonDocument out;
+  out["ok"] = true;
+  out["mood"] = mood;
+  sendJsonDoc(out);
+}
+
+void handleApiBond() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  bool ok = false;
+  long v = reqLong(obj, "value", -1, &ok);
+  if (!reqHas(obj, "value") || !ok || v < 0 || v > 100) {
+    sendJsonError(400, "value must be an integer 0-100");
+    return;
+  }
+  setBondValue((int)v);
+  JsonDocument out;
+  out["ok"] = true;
+  out["bond"] = bond;
+  sendJsonDoc(out);
+}
+
+void handleApiSim() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  String g = reqStr(obj, "gesture");
+  g.trim();
+  g.toLowerCase();
+  if (g.length() == 0) {
+    sendJsonError(400, "Missing gesture");
+    return;
+  }
+  String reason;
+  int rc = runSimGesture(g, &reason);
+  if (rc == 0) {
+    sendJsonError(409, reason.length() ? reason.c_str() : "Touch input is busy");
+    return;
+  }
+  if (rc < 0) {
+    sendJsonError(400, reason.length() ? reason.c_str() : "Unknown sim gesture");
+    return;
+  }
+  JsonDocument out;
+  out["ok"] = true;
+  out["gesture"] = g;
+  out["message"] = "Touch sim queued: " + g;
+  sendJsonDoc(out);
+}
+
+void handleApiWeatherRefresh() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  bool has = reqHas(obj, "reaction");
+  bool ok = false;
+  bool reaction = reqBool(obj, "reaction", true, &ok);
+  if (has && !ok) {
+    sendJsonError(400, "reaction must be true or false");
+    return;
+  }
+  if (!netWorkerReady) {
+    sendJsonError(503, "Network worker not ready");
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    sendJsonError(503, "No WiFi connection");
+    return;
+  }
+  if (netBusy) {
+    sendJsonError(409, netBusyType == NET_TASK_SCAN ? "WiFi scan in progress, try again shortly"
+                                                    : "Weather fetch already in progress");
+    return;
+  }
+  if (!requestWeatherFetch(reaction, true)) {
+    sendJsonError(503, "Could not queue weather fetch");
+    return;
+  }
+  JsonDocument out;
+  out["ok"] = true;
+  out["started"] = true;
+  out["async"] = true;
+  out["reaction"] = reaction;
+  sendJsonDoc(out, 202);
+}
+
+void handleApiNight() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  bool ok = false;
+  bool on = reqBool(obj, "on", false, &ok);
+  if (!reqHas(obj, "on") || !ok) {
+    sendJsonError(400, "on must be true or false");
+    return;
+  }
+  setNightForced(on);
+  JsonDocument out;
+  out["ok"] = true;
+  out["night"] = nightScreen || nightForced;
+  out["forced"] = nightForced;
+  out["sleeping"] = sleeping;
+  sendJsonDoc(out);
+}
+
+void handleApiSleep() {
+  enterSleep("web");
+  JsonDocument out;
+  out["ok"] = true;
+  out["sleeping"] = sleeping;
+  sendJsonDoc(out);
+}
+
+void handleApiWake() {
+  bool was = sleeping;
+  if (was) {
+    wakeUp();
+    Log.println("Woke (web)");
+  }
+  JsonDocument out;
+  out["ok"] = true;
+  out["sleeping"] = sleeping;
+  out["wasSleeping"] = was;
+  sendJsonDoc(out);
+}
+
+void handleApiEvent() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  String ev = reqStr(obj, "event");
+  ev.trim();
+  ev.toLowerCase();
+  if (ev.length() == 0) {
+    sendJsonError(400, "Missing event");
+    return;
+  }
+  if (!applyEventOverride(ev)) {
+    sendJsonError(400, "Unknown event (christmas|newyear|friday|monday|off|auto)");
+    return;
+  }
+  JsonDocument out;
+  out["ok"] = true;
+  out["event"] = eventName(effectiveEvent());
+  out["auto"] = eventName(autoEvent);
+  out["forced"] = hasForcedEvent;
+  sendJsonDoc(out);
+}
+
+void handleApiReset() {
+  resetProgress();
+  JsonDocument out;
+  out["ok"] = true;
+  out["mood"] = mood;
+  out["bond"] = bond;
+  out["touches"] = touches;
+  sendJsonDoc(out);
+}
+
+// ----- WiFi scan / setup portal -----
+void handleApiScanGet() {
+  JsonDocument out;
+  out["ok"] = true;
+  bool scanning = (netBusy && netBusyType == NET_TASK_SCAN);
+  out["scanning"] = scanning;
+  out["hasResults"] = scanListValid;
+  out["ageSec"] = scanListValid ? (long)((millis() - scanListAt) / 1000UL) : -1L;
+  out["error"] = String(scanError);
+  JsonArray arr = out["networks"].to<JsonArray>();
+  if (scanListValid) {
+    for (uint8_t i = 0; i < scanListCount; i++) {
+      JsonObject n = arr.add<JsonObject>();
+      n["ssid"] = String(scanList[i].ssid);
+      n["rssi"] = (int)scanList[i].rssi;
+      n["secure"] = scanList[i].secure;
+    }
+  }
+  sendJsonDoc(out);
+}
+
+void handleApiScanPost() {
+  if (!netWorkerReady) {
+    sendJsonError(503, "Network worker not ready");
+    return;
+  }
+  if (netBusy) {
+    sendJsonError(409, netBusyType == NET_TASK_SCAN ? "Scan already in progress"
+                                                    : "Weather fetch in progress, try again shortly");
+    return;
+  }
+  String err;
+  if (!requestWiFiScan(err)) {
+    sendJsonError(503, err.length() ? err.c_str() : "Could not start scan");
+    return;
+  }
+  JsonDocument out;
+  out["ok"] = true;
+  out["scanning"] = true;
+  sendJsonDoc(out, 202);
+}
+
+void handleApiWifiPortal() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  bool ok = false;
+  bool on = reqBool(obj, "on", false, &ok);
+  if (!reqHas(obj, "on") || !ok) {
+    sendJsonError(400, "on must be true or false");
+    return;
+  }
+  if (on) {
+    startPortal("web request", false);
+  } else if (portalActive) {
+    stopPortalByUser();
+  }
+  JsonDocument out;
+  out["ok"] = true;
+  out["portal"] = portalActive;
+  out["message"] = portalMessage;
+  sendJsonDoc(out);
+}
+
+void handleApiWifiConnect() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  if (!portalActive) {
+    sendJsonError(409, "Open the setup portal first");
+    return;
+  }
+  if (portalTrying) {
+    sendJsonError(409, "Already trying to join a network");
+    return;
+  }
+  String ssid = reqStr(obj, "ssid");
+  ssid.trim();
+  String pass = reqStr(obj, "password");
+  if (ssid.length() == 0) {
+    sendJsonError(400, "Missing ssid");
+    return;
+  }
+  String err;
+  if (!startPortalTry(ssid, pass, err)) {
+    sendJsonError(400, err.length() ? err.c_str() : "Could not start connection");
+    return;
+  }
+  JsonDocument out;
+  out["ok"] = true;
+  out["trying"] = true;
+  out["ssid"] = ssid;
+  out["timeoutSec"] = (unsigned long)(PORTAL_TRY_TIMEOUT_MS / 1000UL);
+  sendJsonDoc(out, 202);
+}
+
+void ensureWebServerStarted() {
+  if (webServerStarted) return;
+  setupWebServer();
+  webServerStarted = true;
+  Log.println("Web: server started on port 80");
+}
+
+void setupWebServer() {
+  webServer.on("/", HTTP_GET, handleWebRoot);
+  webServer.on("/api/status", HTTP_GET, handleApiStatus);
+  webServer.on("/api/expressions", HTTP_GET, handleApiExpressions);
+  webServer.on("/api/expression", HTTP_POST, handleApiExpression);
+  webServer.on("/api/next", HTTP_POST, handleApiNext);
+  webServer.on("/api/auto", HTTP_POST, handleApiAuto);
+  webServer.on("/api/mood", HTTP_POST, handleApiMood);
+  webServer.on("/api/bond", HTTP_POST, handleApiBond);
+  webServer.on("/api/sim", HTTP_POST, handleApiSim);
+  webServer.on("/api/weather/refresh", HTTP_POST, handleApiWeatherRefresh);
+  webServer.on("/api/night", HTTP_POST, handleApiNight);
+  webServer.on("/api/sleep", HTTP_POST, handleApiSleep);
+  webServer.on("/api/wake", HTTP_POST, handleApiWake);
+  webServer.on("/api/event", HTTP_POST, handleApiEvent);
+  webServer.on("/api/reset", HTTP_POST, handleApiReset);
+  webServer.on("/api/wifi/scan", HTTP_GET, handleApiScanGet);
+  webServer.on("/api/wifi/scan", HTTP_POST, handleApiScanPost);
+  webServer.on("/api/wifi/portal", HTTP_POST, handleApiWifiPortal);
+  webServer.on("/api/wifi/connect", HTTP_POST, handleApiWifiConnect);
+  webServer.onNotFound(handleWebNotFound);
+  webServer.begin();
 }
 
 // =====================================
@@ -1688,10 +2780,11 @@ void playBootSplash() {
 // =====================================
 void setup() {
   Serial.begin(115200);
+  serialOutBegin();      // all Log.* output is queued and written off the main loop
   delay(300);
 
-  Serial.println();
-  Serial.println("Pocket Sensei Phase 1 starting... (type 'help' for test commands)");
+  Log.println();
+  Log.println("Pocket Sensei Phase 1 starting... (type 'help' for test commands)");
   randomSeed(micros());
 
   // Touch: capture both edges in an interrupt with timestamp + debounce.
@@ -1704,6 +2797,7 @@ void setup() {
   }
 
   loadState();
+  loadWiFiCreds();
 
   Wire.begin(OLED_SDA, OLED_SCL);
   Wire.setClock(400000);
@@ -1711,7 +2805,11 @@ void setup() {
   oled.setContrast(BRIGHT_NORMAL);
 
   printHelp();
-  Serial.println("Touch: interrupt ready on GPIO4 (falling/rising edges, 8 ms debounce)");
+  Log.println("Touch: interrupt ready on GPIO4 (falling/rising edges, 8 ms debounce)");
+
+  // Background network worker: weather HTTPS + WiFi scans (never blocks loop).
+  netWorkerReady = netWorkerBegin();
+  if (!netWorkerReady) Log.println("Net worker: failed to start (weather/scan disabled)");
 
   // Kick off WiFi association before the splash so it progresses in the background.
   startWiFi();
@@ -1739,6 +2837,13 @@ void setup() {
   hasPending = false;
   reactionUntil = now + 1800;
   holdUntil = reactionUntil;
+
+  // Web server starts before the loop so the dashboard/API and the setup
+  // portal are reachable as soon as an interface is up.
+  ensureWebServerStarted();
+  bootAt = millis();
+  loopLastAt = bootAt;
+  loopMaxGapMs = 0;
 }
 
 // =====================================
@@ -1746,9 +2851,25 @@ void setup() {
 // =====================================
 void loop() {
   unsigned long now = millis();
+  if (loopLastAt != 0) {
+    uint32_t gap = (uint32_t)(now - loopLastAt);
+    if (gap > loopMaxGapMs) loopMaxGapMs = gap;
+  }
+  loopLastAt = now;
 
   handleSerial();
   handleTouch();
+
+  servicePortal(now);
+  serviceNet();
+  maintainWiFi(now);
+  if (webServerStarted) webServer.handleClient();
+  if (portalActive) dnsServer.processNextRequest();
+
+  // Refresh the time base after request handlers: they can set lastActivity
+  // or frame timers to a newer millis(), and reusing the older timestamp below
+  // would make the idle/sleep checks wrap and fire immediately.
+  now = millis();
 
   // clock cache + event auto detection (once a second)
   if (lastTimeRefresh == 0 || now - lastTimeRefresh >= 1000) {
@@ -1756,7 +2877,6 @@ void loop() {
     refreshTimeCache();
   }
 
-  maintainWiFi();
   updateAnimation(now);
 
   // weather overlay (reaction icon + temp) expires after its 6 s window
@@ -1765,10 +2885,12 @@ void loop() {
     weatherIcon = realWeatherIcon;
   }
 
-  // weather refresh every 15 min
-  if (WiFi.status() == WL_CONNECTED && now - lastWeatherUpdate >= WEATHER_INTERVAL) {
-    lastWeatherUpdate = now;
-    updateWeather(true);
+  // weather refresh every 15 min (signed compare avoids unsigned wrap when
+  // lastWeatherUpdate was just set this iteration). Skipped while a network
+  // job is already in flight and retried on the next loop.
+  if (WiFi.status() == WL_CONNECTED && !netBusy &&
+      (long)(now - lastWeatherUpdate) >= (long)WEATHER_INTERVAL) {
+    requestWeatherFetch(true, false);
   }
 
   // auto night mode: dim moon+stars screen after 20 s idle at night
@@ -1788,7 +2910,7 @@ void loop() {
     if (mood > 10) {
       mood--;
       stateDirty = true;
-      Serial.printf("Mood decay -> %d\n", mood);
+      Log.printf("Mood decay -> %d\n", mood);
     }
   }
   if (stateDirty && now - lastStateSave >= 60000UL) saveState();

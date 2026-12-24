@@ -1,11 +1,17 @@
-# Pocket Sensei — Phase 1 Testing Guide
+# Pocket Sensei - Testing Guide (Phase 1 + Phase 2)
 
-How to test every feature added in **Phase 1** (FaceEngine + 37 expressions, idle
-life, live-escalating touch gestures, hold-duration soothing, mood/bond
-persistence, night mode, events, weather reactions, 400 kHz I2C, anti-burn-in
-drift).
+How to test every feature in the firmware:
 
-> Everything below works on the current hardware — no extra parts needed.
+- **Phase 1** (sections 1-12): FaceEngine + 37 expressions, idle life,
+  live-escalating touch gestures, hold-duration soothing, mood/bond
+  persistence, night mode, events, weather reactions, 400 kHz I2C, anti-burn-in
+  drift.
+- **Phase 2 Milestone 1** (sections 13-17): web dashboard, REST API, mDNS,
+  async network worker (weather + WiFi scan), setup portal / captive fallback
+  and NVS WiFi credentials.
+
+> Everything below works on the current hardware - no extra parts needed.
+> For the full API reference see [WEB_API.md](WEB_API.md).
 
 ## 0. Before you start
 
@@ -62,19 +68,29 @@ splash are ignored**, so don't start a gesture until the face appears.
 ```
 Pocket Sensei Phase 1 starting... (type 'help' for test commands)
 State loaded: mood=70 bond=5 touches=0 lastSeen=...
+WiFi creds: secrets.h (SSID "BOTPH")
+(... help text ...)
 Touch: interrupt ready on GPIO4 (falling/rising edges, 8 ms debounce)
+Web: server started on port 80
+WiFi connected: IP=10.180.194.6  RSSI=-48 dBm
+mDNS: http://pocket-sensei.local/
 NTP synced: ...
-WiFi connected: IP=10.180.194.6  RSSI=-58 dBm
+Event: Christmas
+Weather fetch started (async)...
 Weather updated: 25.0 C, code 0 (Clear)
 Reaction: happy (6000 ms)
 Weather reaction: happy + Clear icon, 25 C
-Event: Christmas
+Weather fetch OK
 ```
 
-The exact order can vary slightly (NTP/weather take a few seconds). The boot
-splash itself prints nothing extra to serial — the `Touch: interrupt ready`
-line is printed just before it starts, and `WiFi connected` / `NTP synced` /
-`Weather updated` arrive whenever the background connection completes.
+The exact order can vary slightly (NTP/weather take a few seconds; the first
+weather fetch now runs in the background worker, so `Weather fetch started
+(async)...` appears immediately and the result follows a few seconds later).
+The boot splash itself prints nothing extra to serial — the `Touch: interrupt
+ready` line is printed just before it starts, and `WiFi connected` / `mDNS:`
+/ `NTP synced` / `Weather updated` arrive whenever the background connection
+completes. `WiFi creds:` shows `secrets.h` or `NVS` (credentials saved through
+the setup portal, see section 15).
 
 ---
 
@@ -525,9 +541,15 @@ On every successful fetch it plays a **6-second weather glance**:
 | Storm (95+) | Cloud + lightning bolt | `scared` |
 
 **Test it:**
-1. `weather` → logs `Weather updated: 25.0 C, code 0 (Clear)`,
-   `Reaction: happy (6000 ms)`, `Weather reaction: happy + Clear icon, 25 C`.
+1. `weather` → returns at once with `Weather fetch started (async)...` (the
+   HTTPS fetch runs in the background worker since Phase 2); a moment later
+   logs `Weather updated: 25.0 C, code 0 (Clear)`,
+   `Reaction: happy (6000 ms)`, `Weather reaction: happy + Clear icon, 25 C`,
+   `Weather fetch OK`.
    Watch the face become happy with a sun + `25C` in the top-right for 6 s.
+   If another network job (weather fetch or WiFi scan) is already running, the
+   request is ignored with a message instead of stacking up (`weather` returns
+   immediately and `/api/weather/refresh` answers 409).
 2. After 6 s the overlay fades and idle resumes.
 3. To test **all six icons** without waiting for the right weather, use the
    built-in demo command:
@@ -580,18 +602,22 @@ Type `help` any time for the built-in list.
 | `show <n\|name>` | Hold an expression (number or name, e.g. `show 6`, `show love`, `show heart`). A bare number like `6` also works; new faces are `33`–`36` (`enraged`, `livid`, `bliss`, `euphoric`) |
 | `next` | Next expression (wraps around) |
 | `face` / `auto` | Resume autonomous idle mode |
-| `info` | Runtime state: screen, sleeping, pose, blink, gaze, mood, bond, event, weather, WiFi, touch summary, and a `live=… xN lvl=N sleepCand=… sleepArmed=… sootheLvl=…` line |
+| `info` | Runtime state: screen, sleeping, pose, blink, gaze, mood, bond, event, weather, WiFi, touch summary, a `live=… xN lvl=N sleepCand=… sleepArmed=… sootheLvl=…` line, and a `web= mdns= portal= portalAuto= portalTrying= creds= heap= loopMaxGap=` line |
 | `stats` | `mood`, `bond`, `touches`, `lastSeen` |
 | `touch` | Touch diagnostics: pin level, pending taps, queue, IRQ count, dropped edges, last gesture, last tap length, plus the live-streak/sleep/soothe line |
 | `sim <gesture>` | Test gesture logic over serial without the pad (uses the same interrupt-event queue). See the list in section 3.5: `tap`, `double`, `triple`, `pats`, `pet`, `bliss`, `euphoric`, `rapid`, `furious`, `enraged`, `livid`, `long`, `soothe`, `cancel`, `sleep` |
 | `mood <0-100>` | Set mood (saved immediately) |
 | `bond <0-100>` | Set bond (saved immediately) |
-| `weather` | Fetch weather now and play the 6 s reaction |
+| `weather` | Start an async weather fetch in the background worker; when it finishes, play the 6 s reaction. Logs `Weather fetch started (async)...` then `Weather updated` / `Reaction` / `Weather reaction` / `Weather fetch OK` |
 | `icon <clear\|cloudy\|rain\|snow\|storm\|fog\|off>` | Demo any weather icon + reaction |
 | `event <christmas\|newyear\|friday\|monday\|off\|auto>` | Force or clear calendar events |
 | `night on` / `night off` | Force night screen on/off |
 | `sleep` / `wake` | Force OLED sleep / wake |
 | `reset` | Reset mood=70, bond=5, touches=0 and save |
+| `web` | Web dashboard URL, mDNS state, credentials source (`secrets.h` / `nvs`) and setup portal state |
+| `portal` / `portal on` / `portal off` | Show portal state / open the setup AP `Pocket-Sensei-Setup` at `192.168.4.1` / close it (STA stays connected; manual close suppresses auto-reopen this boot) |
+| `wifi reset` | Forget the WiFi credentials saved in NVS and reboot (falls back to `secrets.h`). Needs serial access |
+| `heap` | Free heap, minimum free heap, heap size, largest allocatable block, network worker stack free and `loopMaxGap` |
 
 Aliases accepted for `show`: `heart`/`hearteyes`/`inlove` (love),
 `knockedout`/`dead`/`xeyes` (ko), `sideeye` (suspicious), `queasy`/`sweat`
@@ -606,14 +632,52 @@ ignore spaces/underscores.
 
 ```
 State loaded: mood=70 bond=5 touches=0 lastSeen=...
+WiFi creds: secrets.h (SSID "BOTPH")
+WiFi creds: NVS (SSID "...")
 Touch: interrupt ready on GPIO4 (falling/rising edges, 8 ms debounce)
+Web: server started on port 80
 WiFi connected: IP=...  RSSI=... dBm
+mDNS: http://pocket-sensei.local/
+mDNS: failed to start
 NTP synced: DD-MM-YYYY HH:MM
 Offline decay: X h away, mood A -> B
 Event: Christmas
+Weather fetch started (async)...
 Weather updated: 25.0 C, code 0 (Clear)
 Reaction: happy (6000 ms)
 Weather reaction: happy + Clear icon, 25 C
+Weather fetch OK
+Weather fetch failed: ...
+Woke (web)
+Taps: x1, avg gap 0 ms
+Single tap - info screen
+Sim: queued 1 tap(s), 0 ms apart
+Touch sim: ... / Sim ignored: touch input is currently down
+Sim: exited night mode first
+WiFi scan: 3 network(s)
+Portal: setup AP "Pocket-Sensei-Setup" open at http://192.168.4.1/ (web request)
+Portal: setup AP "Pocket-Sensei-Setup" open at http://192.168.4.1/ (CLI)
+Portal: setup AP "Pocket-Sensei-Setup" open at http://192.168.4.1/ (no WiFi link for 60 s, auto fallback)
+Portal: already open
+Portal: setup AP closed (still connected to saved WiFi)
+Portal: setup AP closed; retrying saved WiFi...
+Portal: already off
+Portal: open took N ms (WiFi driver)
+Portal: close took N ms (WiFi driver)
+Portal: trying to join "BOTPH"...
+Portal: joined "BOTPH"; credentials saved to NVS (portal closed)
+Portal: could not join "BOTPH" (timeout); saved credentials unchanged
+Portal: closed automatically (WiFi connected)
+WiFi credentials cleared from NVS; rebooting...
+WiFi connection lost
+WiFi retry...
+Net worker: failed to start (weather/scan disabled)
+web: server=1 mdns=1 creds=secrets.h ssid="BOTPH"
+web: dashboard http://10.180.194.6/  (http://pocket-sensei.local/)
+web: setup portal off (Setup portal is off)
+web: setup portal ON - join WiFi "Pocket-Sensei-Setup" then open http://192.168.4.1/  (Setup portal is open)
+heap: free=157596 minFree=91744 size=281996 maxAlloc=114676 netStackFree=6712 loopMaxGap=148 ms
+info: web=1 mdns=1 portal=0 portalAuto=0 portalTrying=0 creds=secrets.h heap=157596 loopMaxGap=148
 Expression: love (6/37) [show]
 Expression: enraged (33/37) [show]
 Expression: livid (34/37) [show]
@@ -705,6 +769,17 @@ info: live=none x0 lvl=0 sleepCand=0 sleepArmed=0 sootheLvl=0
 | Weather shows 0C in `icon` demo | No real weather fetched yet; send `weather` once |
 | `weather` fails | Check `info` for `wifi=1`; WiFi retries every 30 s; hotspot must be 2.4 GHz |
 | Clock/date shows `--:--` | NTP needs WiFi; check WiFi logs |
+| Dashboard does not open at `http://pocket-sensei.local/` | Some networks/OS versions block mDNS; use the IP address from `web` or `info` (`http://<ip>/`). Your phone/PC must be on the same WiFi network; `web` should show `server=1 mdns=1` |
+| Dashboard loads but values never update | The page polls `/api/status` every 2 s. Check the browser is on the same LAN as the board and no client isolation is enabled on the WiFi |
+| `/api/weather/refresh` or WiFi scan returns 409 | The background worker runs one job at a time. Wait for `net.busy` / `weather.busy` to clear (a few seconds) and retry |
+| Status polls feel slower while a WiFi scan runs | Expected: the ESP32-C3 has one radio, so scanning briefly takes it off-channel. The face and touch keep running and `loopMaxGap` stays small; polls recover when the scan finishes (~3 s) |
+| Setup AP `Pocket-Sensei-Setup` not visible | Open it with `portal on` or the dashboard portal toggle, or let the board stay 60 s without WiFi. A manual close suppresses auto-reopen until reboot; `portal` shows the state. Check with a phone/PC WiFi list (2.4 GHz) |
+| Portal join fails: `Could not join "..." (timeout)` | 15 s timeout. Check the SSID exists on 2.4 GHz (ESP32-C3 is 2.4 GHz only), password is 8-64 characters (or empty for an open network) and signal is strong enough. Saved credentials are unchanged and the portal stays open for another try |
+| Joining from the dashboard over home WiFi drops the request | Expected: `/api/wifi/connect` drops the old STA link while trying the new credentials. On success the device saves and joins (portal closes); on timeout it reconnects to the saved network after ~15 s. Watch the live 202/countdown from a phone/laptop joined to `Pocket-Sensei-Setup` |
+| No captive redirect when opening a random URL on the setup AP | On the AP every DNS name resolves to the device and unknown paths redirect to `http://192.168.4.1/`. Phones using private DNS / HTTPS-first may skip it; open `http://192.168.4.1/` directly |
+| Weather/scan suddenly uses a different network than `secrets.h` | Credentials saved through the setup portal (NVS) override `secrets.h`. Boot log shows `WiFi creds: NVS (SSID "...")`. Run `wifi reset` over serial to clear them and reboot into `secrets.h` |
+| Device freezes for seconds after closing the serial console | Fixed: serial logs now go through a ring buffer + writer task (`serial_out.h/.cpp`), so a closed or unread USB console can no longer stall the main loop. Flash the latest firmware and check `loopMaxGap` with `heap` |
+| `loopMaxGap` is unexpectedly large (seconds) | Something blocked the loop. `info`, `heap` and the dashboard show `loopMaxGap`; normal is ~80-260 ms after boot and ~310 ms steady. Note what ran just before; `loopMaxGap` only resets on reboot |
 
 ---
 
@@ -743,3 +818,290 @@ info: live=none x0 lvl=0 sleepCand=0 sleepArmed=0 sootheLvl=0
 - [ ] Events: `event christmas` / `newyear` / `friday` / `monday` / `off` / `auto`
 - [ ] Weather reaction on boot / `weather`, all six icons via `icon …`
 - [ ] Anti-burn-in drift on a held expression
+
+---
+
+## 13. Web dashboard & mDNS (Phase 2)
+
+**Boot check** - after flashing and opening the serial console, look for:
+
+```
+Web: server started on port 80
+WiFi connected: IP=10.180.194.6  RSSI=-48 dBm
+mDNS: http://pocket-sensei.local/
+```
+
+Type `web`:
+
+```
+web: server=1 mdns=1 creds=secrets.h ssid="BOTPH"
+web: dashboard http://10.180.194.6/  (http://pocket-sensei.local/)
+web: setup portal off (Setup portal is off)
+```
+
+**Open the dashboard** on a phone or PC joined to the same WiFi:
+
+- `http://pocket-sensei.local/` (mDNS), or
+- `http://<device-ip>/` (the IP printed by `web` / the boot log).
+
+If `.local` does not resolve (some Windows setups, Android versions and
+guest/enterprise WiFi block mDNS), use the IP address - the dashboard itself is
+identical.
+
+**What you should see:**
+
+1. A header with the device name and live connection status; the page loads
+   fully offline (no external fonts/scripts/CDNs).
+2. **OLED preview** mirroring the 128x64 screen (yellow header / blue body
+   split like the SSD1306), repainting as the face blinks and animates. It
+   dims while the OLED is asleep.
+3. **Status tiles**: pose/target, screen (face/info/night), idle seconds, mood,
+   bond, touches, WiFi + IP + RSSI, weather text + temperature, free heap and
+   `loopMaxGapMs`.
+4. **Expressions** - 37 buttons (`neutral` .. `euphoric`), plus **Next** and
+   **Auto**.
+5. **Mood** and **Bond** sliders, **Reset progress**.
+6. **Night on/off**, **Sleep**, **Wake**, **Weather refresh** (with a
+   reaction on/off toggle), **Event** buttons/selector (Christmas, New Year,
+   Friday, Monday, Off, Auto).
+7. **Touch simulator** - one button per gesture: `tap`, `double`, `triple`,
+   `pats`, `pet`, `bliss`, `euphoric`, `rapid`, `furious`, `enraged`, `livid`,
+   `long`, `soothe`, `cancel`, `sleep`.
+8. **WiFi & setup portal** card: portal toggle, **Scan networks**, scan
+   results with signal strength/lock, SSID + password fields, **Connect**, and
+   the live portal message.
+
+**Try it:**
+
+| Action | Expected |
+|---|---|
+| Click an expression (e.g. `love`) | OLED switches (blink-hide) and the preview follows; serial logs `Expression: love (6/37) [web]` |
+| Click **Next** / **Auto** | Next expression / back to autonomous idle |
+| Drag **Mood** to 90, **Bond** to 20 | OLED info screen badge `M90 B20`; `stats` shows the new values; survives reboot |
+| Click **Night on**, then **Night off** | OLED shows/hides the moon+stars night screen |
+| Click **Sleep**, then **Wake** | OLED off / wakes with stretch pose; serial logs `Woke (web)` |
+| Pick `friday`, then `auto` | OLED shows `Fri-yay!` overlay, then returns to the automatic event |
+| Click **Weather refresh** | Button shows busy; after ~2 s the weather tile updates and the OLED plays the 6 s weather reaction; serial logs the async fetch lines |
+| Click **Reset progress** | Mood 70, bond 5, touches 0 |
+| Touch simulator: `tap` | Single-tap behaviour (face <-> info) |
+| Touch simulator: `double`, `rapid`, `long`, `cancel`, `sleep` | Same reactions as the serial `sim` commands (see section 3.5) |
+| Click **Scan networks** | Spinner while scanning (~3 s), then a sorted list of nearby SSIDs (setup AP name excluded) |
+| Click the portal toggle | AP `Pocket-Sensei-Setup` opens/closes; the card shows `Setup portal is open` / `Setup portal closed` |
+
+The page polls `/api/status` every 2 s and repaints the preview every 120 ms.
+If the board reboots, the page reconnects on the next poll.
+
+---
+
+## 14. REST API checks (Phase 2)
+
+Full reference: [WEB_API.md](WEB_API.md). Quick manual checks with PowerShell
+(`$b = "http://10.180.194.6"`; use your IP or `pocket-sensei.local`):
+
+```powershell
+$b = "http://10.180.194.6"
+
+# status
+$s = (Invoke-WebRequest "$b/api/status" -UseBasicParsing).Content | ConvertFrom-Json
+$s.fw; $s.wifi; $s.weather; $s.diag
+
+# expressions
+(Invoke-WebRequest "$b/api/expressions" -UseBasicParsing).Content | ConvertFrom-Json | ForEach-Object { $_.count }
+
+# hold an expression, then auto
+Invoke-WebRequest "$b/api/expression" -Method Post -ContentType "application/json" -Body '{"name":"love"}' -UseBasicParsing
+Invoke-WebRequest "$b/api/expression" -Method Post -ContentType "application/json" -Body '{"index":36}' -UseBasicParsing
+Invoke-WebRequest "$b/api/auto" -Method Post -ContentType "application/json" -Body '{}' -UseBasicParsing
+
+# mood / bond (query-arg fallback works too)
+Invoke-WebRequest "$b/api/mood?value=60" -Method Post -UseBasicParsing
+Invoke-WebRequest "$b/api/bond" -Method Post -ContentType "application/json" -Body '{"value":10}' -UseBasicParsing
+
+# night / sleep / wake / event / reset
+Invoke-WebRequest "$b/api/night" -Method Post -ContentType "application/json" -Body '{"on":true}' -UseBasicParsing
+Invoke-WebRequest "$b/api/night" -Method Post -ContentType "application/json" -Body '{"on":false}' -UseBasicParsing
+Invoke-WebRequest "$b/api/sleep" -Method Post -UseBasicParsing
+Invoke-WebRequest "$b/api/wake" -Method Post -UseBasicParsing
+Invoke-WebRequest "$b/api/event" -Method Post -ContentType "application/json" -Body '{"event":"friday"}' -UseBasicParsing
+Invoke-WebRequest "$b/api/event" -Method Post -ContentType "application/json" -Body '{"event":"auto"}' -UseBasicParsing
+Invoke-WebRequest "$b/api/reset" -Method Post -UseBasicParsing
+
+# touch simulator
+Invoke-WebRequest "$b/api/sim" -Method Post -ContentType "application/json" -Body '{"gesture":"double"}' -UseBasicParsing
+```
+
+What to verify:
+
+1. **`/api/status`** returns `Cache-Control: no-store`, `fw: "0.2.0"`, the 37-face
+   `oled` block, `weather.available` true after the boot fetch, `wifi` connected
+   with IP + `mdns: true` + `web: true`, `portal`, `net`, `touch` and `diag`.
+2. **`/api/expressions`** returns `count: 37` with indices 0..36
+   (`neutral` .. `euphoric`).
+3. **`/api/expression`** accepts name or index (and aliases like `heart`); wakes
+   from night/sleep; invalid input (unknown name, index 37, -1, empty, `abc`,
+   `5.5`) returns **400** with `{"ok":false,"error":"..."}`.
+4. **`/api/next`** wraps around the list; **`/api/auto`** returns `mode: "auto"`.
+5. **`/api/mood` / `/api/bond`** accept JSON, form or query values 0..100 and
+   save them; out-of-range / fractional / missing -> 400.
+6. **`/api/sim`**: unknown or missing gesture -> 400; a gesture sent while the
+   pad is held or a previous sim is still queued -> 409 with the reason
+   (`Touch input is currently down` / `Touch events are still queued ...`).
+   `tap` toggles info/face; `double` = love; `triple` = next; `pats`/`pet`/
+   `bliss`/`euphoric` and `rapid`/`furious`/`enraged`/`livid` escalate;
+   `long` = cute soothing; `soothe` never sleeps; `cancel` arms and cancels the
+   sleep combo; `sleep` sleeps (send `/api/wake` or tap to wake).
+7. **`/api/night`**, **`/api/sleep`**, **`/api/wake`**, **`/api/event`**,
+   **`/api/reset`** behave like their serial counterparts; bad values -> 400.
+8. **Unknown routes**: `/api/nope` -> 404 JSON `Unknown API endpoint`;
+   `/favicon.ico` -> 204; an unknown path on the home WiFi (STA) -> 302 to `/`
+   (never to the setup AP address).
+9. **Malformed JSON** body -> 400 JSON error (no crash, server keeps serving).
+10. **`/api/weather/refresh`** returns **202** in well under half a second with
+    `started: true, async: true`; a second refresh while busy -> 409; a scan
+    request while weather is busy -> 409; `{"reaction":"maybe"}` -> 400. The
+    fetch finishes in ~1.5-3 s (`weather.busy` true -> false, timestamps
+    update, serial logs `Weather fetch started (async)...` -> `Weather updated`
+    -> `Reaction` -> `Weather reaction` -> `Weather fetch OK`). Poll
+    `/api/status` during the fetch: responses stay fast and `diag.loopMaxGapMs`
+    does not jump.
+11. **WiFi scan**: `POST /api/wifi/scan` -> 202, second POST -> 409, `GET
+    /api/wifi/scan` shows `scanning: true` then results sorted strongest
+    first, SSIDs unique, `Pocket-Sensei-Setup` filtered out, each entry has
+    `ssid`, `rssi` (int), `secure` (bool); `ageSec` is small; `error` is empty;
+    `diag.scanResults` matches the list length. Serial logs `WiFi scan: N
+    network(s)`. A single radio briefly slows status polls while scanning, but
+    `loopMaxGapMs` stays small.
+
+---
+
+## 15. WiFi setup portal (Phase 2)
+
+The setup portal lets you put the board on a new WiFi network without
+re-flashing. It is an open 2.4 GHz AP named **`Pocket-Sensei-Setup`** at
+`http://192.168.4.1/` with a captive DNS server, while the normal STA link keeps
+running in the background.
+
+**Open / close it:**
+
+1. Serial: `portal on` -> log `Portal: setup AP "Pocket-Sensei-Setup" open at
+   http://192.168.4.1/ (CLI)`; `portal` / `web` / `/api/status` show it active
+   with SSID and IP; `portal on` again -> `Portal: already open`.
+2. Dashboard: toggle the portal switch (or `POST /api/wifi/portal` with
+   `{"on":true}` / `{"on":false}`).
+3. While the portal is open the normal WiFi stays connected: the dashboard,
+   API, mDNS, clock and weather keep working, and the OLED/touch are unaffected.
+4. `portal off` -> `Portal: setup AP closed (still connected to saved WiFi)`;
+   the AP disappears from the WiFi list; a second `portal off` -> `Portal:
+   already off`. A manual close also sets `portal.suppressed: true`, so the
+   automatic fallback will not reopen the portal until the next reboot.
+
+**Test from a phone or laptop (recommended - needs a second WiFi client):**
+
+1. List WiFi networks on the phone/laptop -> **`Pocket-Sensei-Setup`** appears
+   (open, 2.4 GHz).
+2. Join it. The phone may show a "sign in to network" prompt; otherwise open
+   `http://192.168.4.1/` or any `http://` address -> the captive DNS answers
+   with the device and unknown paths redirect to `http://192.168.4.1/`.
+3. The dashboard opens with the WiFi card. Press **Scan networks** -> nearby
+   SSIDs (without `Pocket-Sensei-Setup`) appear with signal and lock icons.
+4. **Wrong password test:** pick your SSID, type a wrong password, press
+   **Connect**. The card shows `Connecting to "<ssid>"...` with a 15 s
+   countdown; `GET /api/status` (from the AP client) shows `portal.trying: true`
+   and `trySecLeft` counting down; a second connect while trying -> 409
+   `Already trying to join a network`. After 15 s the board logs `Portal: could
+   not join "<ssid>" (timeout); saved credentials unchanged`; the card shows
+   `Could not join "<ssid>" (timeout). Check the password and try again.`; the
+   portal stays open and the board reconnects to the previously saved WiFi.
+5. **Correct password test:** press **Connect** with the right password (or an
+   empty password for an open network). The POST returns 202 `trying: true,
+   timeoutSec: 15`; on success the board logs `Portal: joined "<ssid>";
+   credentials saved to NVS (portal closed)`, then `WiFi connected` /
+   `mDNS: http://pocket-sensei.local/`; the AP closes, `portal.active` is
+   false, `wifi.credsFromNvs` is true and `wifi.ssid` is the new network.
+6. Reconnect the phone/laptop to your normal WiFi and open the dashboard via
+   `http://pocket-sensei.local/` or the new IP. Reboot the board (or `wifi
+   reset` then set up again) -> boot log shows `WiFi creds: NVS (SSID
+   "<new-ssid>")`, proving the credentials persisted in NVS.
+7. **Validation:** empty SSID, password 1-7 characters, password > 64
+   characters -> 400 with a clear message and no drop of the current link;
+   `/api/wifi/connect` while the portal is closed -> 409 `Open the setup portal
+   first`. Passwords are never echoed back in responses or logs.
+
+**Note - testing from a PC on the home WiFi (STA side):** `/api/wifi/connect`
+drops the old STA association while it tries the new credentials, so the
+client that sent the request loses its TCP connection before the 202 arrives
+and cannot poll `/api/status` until the join finishes. That is expected: after
+a wrong password the device is unreachable for ~15-17 s and then comes back on
+the saved network with the portal still open; after correct credentials it
+comes back within ~2-3 s on the new network with the portal closed and
+`credsFromNvs: true`. Use the phone-on-AP flow above to observe the 202
+response, the live countdown and the 409 "already trying".
+
+**Automatic fallback (60 s offline):**
+
+1. Power the board where its saved WiFi is not reachable (WiFi off / out of
+   range) or temporarily break the link, and wait ~60 s.
+2. Serial logs `Portal: setup AP "Pocket-Sensei-Setup" open at
+   http://192.168.4.1/ (no WiFi link for 60 s, auto fallback)`; the AP becomes
+   visible and the captive redirect works for clients on it.
+3. The board keeps retrying the saved WiFi every 30 s in the background
+   (`WiFi retry...`). When it reconnects, the fallback portal closes itself:
+   `Portal: closed automatically (WiFi connected)` and mDNS / dashboard resume.
+4. If you close a fallback portal manually, it stays closed for that boot
+   (`portal.suppressed: true`).
+
+---
+
+## 16. WiFi credential reset & new CLI commands (Phase 2)
+
+| Command | What to check |
+|---|---|
+| `web` | Prints `web: server=1 mdns=1 creds=secrets.h|nvs ssid="..."`, the dashboard URL(s), and portal state (off / ON with AP SSID, IP and message) |
+| `portal` / `portal on` / `portal off` | Portal usage / open / close (see section 15) |
+| `wifi reset` | Logs `WiFi credentials cleared from NVS; rebooting...`, the board reboots (ROM boot log), `State loaded` still has your mood/bond, and `WiFi creds: secrets.h (SSID "...")` shows the fallback to `secrets.h`. `web` then reports `creds=secrets.h` and `/api/status` has `wifi.credsFromNvs: false` |
+| `heap` | `heap: free=... minFree=... size=... maxAlloc=... netStackFree=... loopMaxGap=... ms` |
+| `info` | New last line: `info: web=1 mdns=1 portal=0 portalAuto=0 portalTrying=0 creds=secrets.h heap=... loopMaxGap=...` |
+| `weather` | Returns immediately with `Weather fetch started (async)...`; the result lines follow a moment later |
+
+**Closed-console stress check (optimisation regression test):**
+
+1. Open a quick serial capture for a few seconds, then close it (so the USB
+   host stops reading).
+2. Trigger several log-producing actions through the dashboard/API (e.g. hold
+   expressions, press **Weather refresh**).
+3. `heap` / `/api/status` should still answer quickly and `loopMaxGap` must
+   stay small (a +1 ms change was measured over 40 log-producing requests).
+   Before the `serial_out` writer task this froze the board for seconds per
+   log line.
+
+---
+
+## 17. Phase 2 feature checklist
+
+- [ ] Boot log shows `WiFi creds:`, `Web: server started on port 80`, `WiFi connected`, `mDNS: http://pocket-sensei.local/`
+- [ ] Dashboard opens at `http://pocket-sensei.local/` and at `http://<ip>/`
+- [ ] Page is self-contained (loads with no internet/CDN), OLED preview animates and dims when sleeping
+- [ ] Status tiles update live (mood, bond, touches, pose, screen, WiFi, weather, heap, loop gap)
+- [ ] All 37 expression buttons + Next + Auto work from the dashboard
+- [ ] Mood/bond sliders save and persist; Reset progress restores 70/5/0
+- [ ] Night on/off, Sleep, Wake, Weather refresh (busy state + reaction), Event override/auto work
+- [ ] All 15 touch-simulator buttons work; rapid/soothing/sleep/cancel behave like serial `sim`
+- [ ] WiFi card: portal toggle, Scan networks (async, sorted list), SSID/password Connect form, status message
+- [ ] `GET /api/status` has `ok`, `fw 0.2.0`, `oled`, `touch`, `weather`, `net`, `wifi`, `portal`, `diag`; `Cache-Control: no-store`
+- [ ] `/api/expressions` = 37; `/api/expression`, `/api/next`, `/api/auto` work; invalid input -> 400 JSON
+- [ ] `/api/mood`, `/api/bond` accept JSON and query/form; invalid -> 400
+- [ ] `/api/sim`: accepted gestures, 400 unknown, 409 when busy
+- [ ] `/api/weather/refresh`: 202 instant, 409 while busy, 400 bad reaction, async fetch + logs, loop gap unchanged
+- [ ] `/api/wifi/scan`: POST 202, second 409, GET sorted/deduped/filtered results with `ssid`/`rssi`/`secure`
+- [ ] Unknown `/api/*` -> 404 JSON; `/favicon.ico` -> 204; unknown path via STA -> 302 `/`; via setup AP -> 302 `http://192.168.4.1/`
+- [ ] `portal on`/`portal off` (CLI, dashboard, API) open/close the AP; STA/dashboard stay up; already open/off messages
+- [ ] AP `Pocket-Sensei-Setup` visible on a phone (open, 2.4 GHz); captive redirect from the AP client
+- [ ] Portal wrong password: 15 s timeout message, portal stays open, saved creds unchanged, board returns to saved WiFi
+- [ ] Portal correct password: 202, credentials saved to NVS, portal auto-closes, new WiFi + mDNS + dashboard work, boot shows `WiFi creds: NVS`
+- [ ] Portal validation errors (empty SSID, short/long password, connect without portal)
+- [ ] Manual portal close suppresses auto-reopen until reboot
+- [ ] 60 s offline -> automatic fallback portal opens; closes itself when saved WiFi returns
+- [ ] `wifi reset` clears NVS creds, reboots into `secrets.h` (`credsFromNvs: false`)
+- [ ] `web`, `portal`, `wifi reset`, `heap`, updated `info` and async `weather` CLI outputs match
+- [ ] Phase 1 features still work (section 12): 37 expressions, gestures, sleep combo, night/events/weather reactions, persistence, OLED/info screen
+- [ ] Closed serial console no longer stalls the loop (`loopMaxGap` stays small under log-producing API calls)
