@@ -134,7 +134,8 @@ ESP32-C3 native USB port (`ARDUINO_USB_CDC_ON_BOOT=1`).
 - [x] Touch sensor verified on GPIO4 (TTP223, A/B open, 3.3 V)
 - [x] Full Pocket Sensei application ported (SSD1306 driver, direct WiFi with retry, touch input with pull-down, sleep/wake fix)
 - [x] Verified on hardware: WiFi connect, weather fetch, short tap (screen toggle), long press (cute expression loop)
-- [ ] Verify info screen clock/date and sleep/wake on the OLED
+- [x] Verified on hardware: OLED sleep after 2 minutes of inactivity
+- [ ] Verify info screen clock/date and wake-on-touch behaviour on the OLED
 - [ ] Add project photos and wiring diagram
 
 ## License
