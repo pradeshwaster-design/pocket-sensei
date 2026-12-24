@@ -79,7 +79,8 @@ pocket-sensei/
 ├── hardware/
 │   └── stls/          3D printable parts (body, feet, hands, touch holder)
 ├── docs/
-│   └── Desk Buddy.docx  Original design document and sketch
+│   ├── Desk Buddy.docx  Original design document and sketch
+│   └── ROADMAP.md       Researched feature ideas, references and roadmap
 └── tools/
     └── serial_capture.py  Serial log capture helper
 ```
