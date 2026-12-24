@@ -35,6 +35,7 @@ Only one program can hold COM5 at a time, so close the console before uploading.
 ```
 Pocket Sensei Phase 1 starting... (type 'help' for test commands)
 State loaded: mood=70 bond=5 touches=0 lastSeen=...
+Touch: interrupt ready on GPIO4 (falling/rising edges, 8 ms debounce)
 NTP synced: ...
 WiFi connected: IP=10.180.194.6  RSSI=-58 dBm
 Weather updated: 25.0 C, code 0 (Clear)
@@ -54,7 +55,7 @@ Send these commands in the serial console:
 | Command | What to do |
 |---|---|
 | `list` | Prints all 33 expressions with their numbers |
-| `show <n>` or `show <name>` | Holds one expression (blink-hide transition) until you change it |
+| `show <n>` or `show <name>` | Holds one expression (blink-hide transition) until you change it. A bare number also works: just type `6` |
 | `next` | Moves to the next expression |
 | `face` / `auto` | Returns to autonomous idle behaviour |
 
@@ -145,16 +146,22 @@ sine cycles) so no pixels stay lit permanently.
 
 ## 3. Touch gestures (TTP223 pad on GPIO4)
 
-The firmware waits **380 ms of silence after your last tap** before deciding what
-gesture you made, so every tap gesture feels responsive but resolves just after
-you stop tapping.
+Touch is now **interrupt-driven**: a hardware interrupt (GPIO4 `CHANGE`, 8 ms
+debounce) timestamps every press and release into a queue. Even a very short tap
+or a tap during an OLED refresh / weather fetch is captured, so taps are not
+missed by the main loop. See `touch` in the console to confirm interrupts are
+firing (`irq=` increases when you tap).
+
+After the last tap, the firmware waits for a short silence to decide the gesture:
+- **320 ms** after tap 1 (so a single tap toggles the screen quickly)
+- **380 ms** after tap 2 and beyond (room for triple taps and calm petting)
 
 | Gesture | How | What happens | Serial log |
 |---|---|---|---|
-| **Single tap** | 1 tap, wait | Toggles **face ↔ info screen** (returning to face shows a smile boop) | `Taps: x1`, `Single tap - info screen` / `Single tap - face (boop)` |
-| **Double tap** | 2 taps, each gap < 380 ms | Love reaction (random of love / kiss / wink / cute / shy) for 4 s, back to face screen | `Taps: x2 ...`, `Double tap - love reaction` |
-| **Triple tap** | 3 quick taps | Shows the **next expression** and holds it (steps through all 33) | `Taps: x3 ...`, `Expression: <name> (n/33) [next]` |
-| **Gentle pats** | 4–5 taps, calm | Cute reaction for 3 s | `Taps: x4/x5`, `Gentle pats - cute` |
+| **Single tap** | 1 tap, wait ~0.32 s | Toggles **face ↔ info screen** (returning to face shows a smile boop) | `Taps: x1, avg gap 0 ms`, `Single tap - info screen` / `Single tap - face (boop)` |
+| **Double tap** | 2 taps, next press within ~320 ms | Love reaction (random of love / kiss / wink / cute / shy) for 4 s, back to face screen | `Taps: x2, avg gap … ms`, `Double tap - love reaction` |
+| **Triple tap** | 3 taps, each next press within ~380 ms | Shows the **next expression** and holds it (steps through all 33) | `Taps: x3 ...`, `Expression: <name> (n/33) [next]` |
+| **Gentle pats** | 4–5 taps, calm (avg gap ≥ 140 ms) | Cute reaction for 3 s | `Taps: x4/x5 ...`, `Gentle pats - cute` |
 | **Petting / purr** | 6 or more taps, each about **150–350 ms apart** (avg gap ≥ 140 ms) | Love reaction with floating hearts for 5 s, bond grows | `Taps: x6+ ...`, `Petting - purr (hearts)` |
 | **Rapid mashing** | 4–7 taps, each gap **< ~140 ms** | Angry face for 2.5 s | `Rapid taps - annoyed (angry)` |
 | **Angry mashing** | 8+ taps, each gap < ~140 ms | Furious face with steam for 3.5 s | `Rapid taps - annoyed (furious)` |
@@ -164,13 +171,35 @@ you stop tapping.
 | **Night mode tap** | Tap while the dim night screen is showing | Exits night mode (contrast back to normal, face returns); this tap is **consumed** | `Night wake - night screen dismissed`, `Night mode off` |
 
 **Tips for getting the gestures right:**
-- Every gap between taps must be **under 380 ms** for the taps to count as one
-  multi-tap gesture.
+- For multi-tap gestures, the next finger-down must happen before the silence
+  window expires (320 ms after tap 1, 380 ms after tap 2+). Each tap itself can
+  be as short as you like.
 - *Petting*: tap rhythm like slow typing (~3–4 taps per second, 6+ taps).
 - *Rapid*: mash as fast as you can (roughly 8–10 taps per second, 4+ taps).
 - If you pause too long in the middle, the earlier taps resolve as their own
   gesture (e.g. 2 taps + pause = double tap).
 - For the 3 s hold in a test: hold down continuously — don't lift at 0.7 s.
+- The logs now always show the real tap count (e.g. `Taps: x2, avg gap 180 ms`),
+  never `x0`. An empty sequence can never trigger a reaction.
+
+**Check touch input and reactions:**
+1. Send `touch` → shows `pin=`, `down=`, `pending=`, `taps=`, `ring=`, `irq=`,
+   `dropped=`, `skipped=`, `lastGesture=` and `lastTapLen=`.
+2. Tap the pad once and send `touch` again → `irq` should have increased by 2
+   (press + release), `lastTapLen` should be ~50–200 ms, and `lastGesture=single`
+   after ~0.32 s. If `irq` stays 0 when you touch, the TTP223 output is not
+   reaching GPIO4 (check wiring/power).
+3. Use `sim <gesture>` to test the gesture logic without the pad (it wakes the
+   board and exits night mode first):
+   - `sim tap` → single tap: info screen, `Taps: x1`
+   - `sim double` → love reaction, `Taps: x2`
+   - `sim triple` → next expression, `Taps: x3`
+   - `sim pats` → cute, `Taps: x4`
+   - `sim pet` → hearts, `Taps: x6, avg gap 240 ms`
+   - `sim rapid` → angry, `Taps: x5, avg gap 100 ms`
+   - `sim furious` → furious, `Taps: x8, avg gap 100 ms`
+   - `sim long` → cute loop after 0.7 s
+   - `sim sleep` → cute loop at 0.7 s, then sleep at 3 s
 
 **Note:** the physical pad is single-zone, so gestures are distinguished by
 count and rhythm; there are no separate head/belly zones.
@@ -369,11 +398,13 @@ Type `help` any time for the built-in list.
 |---|---|
 | `help` | List all serial commands |
 | `list` | List all 33 expressions with numbers |
-| `show <n\|name>` | Hold an expression (number or name, e.g. `show 6`, `show love`, `show heart`) |
+| `show <n\|name>` | Hold an expression (number or name, e.g. `show 6`, `show love`, `show heart`). A bare number like `6` also works |
 | `next` | Next expression (wraps around) |
 | `face` / `auto` | Resume autonomous idle mode |
-| `info` | Runtime state: screen, sleeping, pose, blink, gaze, mood, bond, event, weather, WiFi |
+| `info` | Runtime state: screen, sleeping, pose, blink, gaze, mood, bond, event, weather, WiFi, touch summary |
 | `stats` | `mood`, `bond`, `touches`, `lastSeen` |
+| `touch` | Touch diagnostics: pin level, pending taps, queue, IRQ count, dropped edges, last gesture, last tap length |
+| `sim <tap\|double\|triple\|pats\|pet\|rapid\|furious\|long\|sleep>` | Test gesture logic over serial without the pad (uses the same interrupt-event queue) |
 | `mood <0-100>` | Set mood (saved immediately) |
 | `bond <0-100>` | Set bond (saved immediately) |
 | `weather` | Fetch weather now and play the 6 s reaction |
@@ -394,6 +425,7 @@ case-insensitive and ignore spaces/underscores.
 
 ```
 State loaded: mood=70 bond=5 touches=0 lastSeen=...
+Touch: interrupt ready on GPIO4 (falling/rising edges, 8 ms debounce)
 WiFi connected: IP=...  RSSI=... dBm
 NTP synced: DD-MM-YYYY HH:MM
 Offline decay: X h away, mood A -> B
@@ -420,6 +452,12 @@ Night mode on (forced)
 Night mode off
 Night wake - night screen dismissed
 Mood decay -> N
+Sim: queued 2 tap(s), 180 ms apart
+Sim: long press (held 900 ms)
+Sim: hold 3 s (long press then sleep)
+touch: pin=0 down=0 pending=0 taps=0 ring=0 irq=14 dropped=0 skipped=2
+touch: lastGesture=double (1 s ago) lastTapLen=87 ms
+info: touch down=0 pending=0 taps=0 last=double irq=14 dropped=0
 ```
 
 ---
@@ -430,9 +468,14 @@ Mood decay -> N
 |---|---|
 | OLED blank or garbled after boot | I2C is now 400 kHz. If your module/wires dislike it, lower `Wire.setClock(400000)` in `firmware/src/main.cpp` to `100000` and re-flash |
 | Nothing on serial | Close other programs using COM5; baud 115200; on native USB the port re-enumerates after reset |
-| Touch taps seem delayed by ~0.4 s | Expected: multi-tap gestures resolve after 380 ms of silence |
+| Touch taps seem delayed by ~0.3–0.4 s | Expected: single taps resolve after 320 ms of silence; sequences of 2+ taps wait 380 ms after the last tap |
+| Every touch gives "Gentle pats - cute" / `Taps: x0` | Fixed: the real tap count is now passed to the gesture handler; re-flash the latest firmware |
+| No reaction to touch, `touch` shows `irq=0` | Hardware path: check TTP223 VCC/GND/OUT to GPIO4 and that OUT goes HIGH when touched. Use `sim double` / `sim pet` to confirm firmware reactions |
+| `sim` says it is ignored | Wait for queued simulated taps to finish (about 2 s) or release the pad if it is being held |
+| `dropped=` increases in `touch` | Touch events overflowed the 32-event queue (only likely during a long network stall with constant tapping); release for a moment and retry |
 | Petting becomes angry (or vice versa) | Calm taps need avg gap ≥ 140 ms; rapid mashing needs avg gap < 140 ms |
 | Hold 3 s only starts cute loop | Keep holding without lifting through 3 s |
+| `Unknown command '0'` | Fixed: a bare expression number like `0` or `6` now selects that expression; you can also use `show 0` |
 | Night screen appears after 20 s idle | Expected between 22:00 and 06:00; tap once to dismiss, or use `night off` / `show` / `face` |
 | Board seems dead after 2 minutes | OLED is asleep — tap the pad or send `wake` over serial |
 | Weather shows 0C in `icon` demo | No real weather fetched yet; send `weather` once |
@@ -448,6 +491,10 @@ Mood decay -> N
 - [ ] Blink-hide transition on every pose change
 - [ ] Idle blinks, double blinks, saccades, micro-bob, weighted picks
 - [ ] Mood pools: `mood 15` vs `mood 90` + `face`
+- [ ] Boot log: `Touch: interrupt ready on GPIO4 ...`
+- [ ] `touch` before/after a real tap: `irq` increases and `lastTapLen` is sane
+- [ ] `sim tap/double/triple/pats/pet/rapid/furious/long/sleep` all produce the right log + reaction
+- [ ] Bare number (e.g. `6`) selects an expression
 - [ ] Single tap: info ↔ face; info shows `M… B…` badge and clock/date/weather
 - [ ] Double tap: love reaction
 - [ ] Triple tap: next expression

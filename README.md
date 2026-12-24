@@ -127,7 +127,8 @@ Then edit `secrets.h`:
   from Open-Meteo (refreshed every 15 minutes), playing a 6 s weather reaction
 - **Idle** — eyes blink, glance around and bob; expressions change every few
   seconds from a mood-and-time-of-day weighted pool, hidden behind a blink
-- **Touch gestures** (TTP223 pad, resolved 380 ms after the last tap):
+- **Touch gestures** (TTP223 pad, **interrupt-driven** so short taps and taps during display/network work are queued and never missed; 8 ms edge debounce):
+  - resolution waits 320 ms of silence after a single tap, 380 ms after 2+ taps
   - single tap — toggle face ↔ info screen (`WiFi`, `M… B…`, clock, date, weather)
   - double tap — love reaction
   - triple tap — next expression (steps through all 33)
@@ -168,9 +169,11 @@ pip install pyserial        # once
 python tools/sensei_cli.py COM5
 ```
 
-Then type `help`, `list`, `show 6`, `event friday`, `icon storm`, `night on`,
-`stats`, etc. See [docs/TESTING.md](docs/TESTING.md) for every command and what
-to expect on the OLED.
+Then type `help`, `list`, `show 6` (or just `6`), `touch`, `sim double`,
+`event friday`, `icon storm`, `night on`, `stats`, etc. See
+[docs/TESTING.md](docs/TESTING.md) for every command and what to expect on the
+OLED. `sim <tap|double|triple|pats|pet|rapid|furious|long|sleep>` exercises the
+touch state machine without the pad; `touch` shows live IRQ/queue diagnostics.
 
 ### Quick serial CLI example
 
@@ -198,7 +201,8 @@ reset
 - [x] Verified on hardware: OLED sleep after 2 minutes of inactivity
 - [x] **Phase 1 firmware** — FaceEngine + 33 expressions, idle life, gesture engine, mood/bond NVS, night mode, events, weather reactions, 400 kHz I2C, anti-burn-in drift
 - [x] Phase 1 serial verification: all 33 expressions render without crash; WiFi/NTP/weather/Christmas event; auto night mode at 20 s idle; inactivity sleep at 2 min; CLI commands (show/next/face/info/stats/mood/bond/weather/icon/event/night/sleep/wake/reset)
-- [ ] Phase 1 visual + touch check on the OLED (use [docs/TESTING.md](docs/TESTING.md))
+- [x] Interrupt-driven touch input + fixed gesture tap count (all gesture branches verified with `sim` over serial)
+- [ ] Phase 1 visual + physical touch check on the OLED (use [docs/TESTING.md](docs/TESTING.md))
 - [ ] Add project photos and wiring diagram
 
 ## License
