@@ -12,7 +12,7 @@ and [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned next.
 - **FaceEngine with 33 vector expressions** — neutral, smile, happy, excited, laugh, wink, love, kiss, cute, shy, sad, cry, angry, furious, surprised, curious, suspicious, confused, thinking, bored, sleepy, asleep, waking, dizzy, ko, sick, cold, hot, scared, mischief, proud, zen, robot
 - **Blink-hide transitions** — every expression swap happens behind a quick blink (eyes close, pose changes, eyes open)
 - **Idle life** — automatic blinks (including double blinks), eye saccades, micro-bob, weighted mood-based expression picks and a circadian rhythm (sleepy nights, lively mornings, calm evenings)
-- **Rich touch gestures** — single tap toggles face/info, double tap = love reaction, triple tap = next expression, gentle pats, petting (6+ calm taps = hearts), rapid mashing (angry/furious), long press 0.7 s = 20 s cute loop, hold 3 s = sleep
+- **Rich touch gestures** — single tap toggles face/info, double tap = love reaction, triple tap = next expression, gentle pats, petting (6+ calm taps = hearts), rapid mashing (angry/furious), long press 0.7 s = 20 s cute loop, hold 10 s = sleep
 - **Mood, bond and touch counter** — persisted in NVS with runtime decay (1 per 5 min) and offline decay (1 per hour away); shown on the info screen as `M<mood> B<bond>`
 - **Night mode** — after 20 s idle between 22:00 and 06:00 the OLED dims to a crescent moon + twinkling stars + floating Zzz + clock screen; a tap returns to the face
 - **Special-date overlays** — Santa hat on Dec 25, fireworks on Jan 1, `Fri-yay!` on Fridays, `Ugh, Mon` on Mondays
@@ -133,10 +133,10 @@ Then edit `secrets.h`:
   - double tap — love reaction
   - triple tap — next expression (steps through all 33)
   - 4–5 calm taps — gentle pats (cute)
-  - 6+ calm taps (~150–350 ms apart) — petting (hearts, bond grows)
-  - 4+ rapid taps (< ~140 ms apart) — annoyed; 8+ = furious
+  - 6+ calm taps (~220–350 ms apart, avg gap ≥ 215 ms) — petting (hearts, bond grows)
+  - 4+ fast taps (avg gap < 215 ms, ~5 taps/sec) — annoyed; 8+ = furious
   - hold 0.7 s — 20 s cute expression loop
-  - hold 3 s — force sleep
+  - hold 10 s — force sleep
 - **Mood / bond** — saved in NVS; mood decays 1 per 5 min idle and 1 per hour away
 - **Night mode** — 22:00–06:00, after 20 s idle: dim moon/stars/Zzz/clock screen;
   a tap returns to the face without toggling screens

@@ -161,12 +161,12 @@ After the last tap, the firmware waits for a short silence to decide the gesture
 | **Single tap** | 1 tap, wait ~0.32 s | Toggles **face ↔ info screen** (returning to face shows a smile boop) | `Taps: x1, avg gap 0 ms`, `Single tap - info screen` / `Single tap - face (boop)` |
 | **Double tap** | 2 taps, next press within ~320 ms | Love reaction (random of love / kiss / wink / cute / shy) for 4 s, back to face screen | `Taps: x2, avg gap … ms`, `Double tap - love reaction` |
 | **Triple tap** | 3 taps, each next press within ~380 ms | Shows the **next expression** and holds it (steps through all 33) | `Taps: x3 ...`, `Expression: <name> (n/33) [next]` |
-| **Gentle pats** | 4–5 taps, calm (avg gap ≥ 140 ms) | Cute reaction for 3 s | `Taps: x4/x5 ...`, `Gentle pats - cute` |
-| **Petting / purr** | 6 or more taps, each about **150–350 ms apart** (avg gap ≥ 140 ms) | Love reaction with floating hearts for 5 s, bond grows | `Taps: x6+ ...`, `Petting - purr (hearts)` |
-| **Rapid mashing** | 4–7 taps, each gap **< ~140 ms** | Angry face for 2.5 s | `Rapid taps - annoyed (angry)` |
-| **Angry mashing** | 8+ taps, each gap < ~140 ms | Furious face with steam for 3.5 s | `Rapid taps - annoyed (furious)` |
+| **Gentle pats** | 4–5 taps, avg gap ≥ 215 ms | Cute reaction for 3 s | `Taps: x4/x5 ...`, `Gentle pats - cute` |
+| **Petting / purr** | 6 or more taps, about **220–350 ms apart** (avg gap ≥ 215 ms) | Love reaction with floating hearts for 5 s, bond grows | `Taps: x6+ ...`, `Petting - purr (hearts)` |
+| **Rapid mashing** | 4–7 fast taps, **avg gap < 215 ms** (about 5 taps/sec or faster) | Angry face for 2.5 s | `Taps: x4–7, avg gap < 215 ms`, `Rapid taps - annoyed (angry)` |
+| **Angry mashing** | 8+ fast taps, avg gap < 215 ms | Furious face with steam for 3.5 s | `Rapid taps - annoyed (furious)` |
 | **Long press** | Hold **0.7 s**, then release | 20 s **cute loop**: cute → wink → love → happy → cute → mischief → excited → love, swapping every ~1.1 s | `Long press - cute expression loop (20 s)`, later `Cute loop finished` |
-| **Hold 3 s** | Keep holding past 3 s | Forces OLED **sleep** immediately (cute loop starts at 0.7 s, sleep wins at 3 s) | `Hold 3s - forced sleep`, `Sleeping (hold 3s)` |
+| **Hold 10 s** | Keep holding past 10 s | Forces OLED **sleep** (cute loop starts at 0.7 s, sleep wins at 10 s) | `Hold 10s - forced sleep`, `Sleeping (hold 10s)` |
 | **Wake tap** | Tap while display is asleep | Wakes the board, shows the `waking` stretch pose briefly; this tap is **consumed** (no screen toggle, no gesture) | `Touched - woke from sleep` |
 | **Night mode tap** | Tap while the dim night screen is showing | Exits night mode (contrast back to normal, face returns); this tap is **consumed** | `Night wake - night screen dismissed`, `Night mode off` |
 
@@ -174,13 +174,20 @@ After the last tap, the firmware waits for a short silence to decide the gesture
 - For multi-tap gestures, the next finger-down must happen before the silence
   window expires (320 ms after tap 1, 380 ms after tap 2+). Each tap itself can
   be as short as you like.
-- *Petting*: tap rhythm like slow typing (~3–4 taps per second, 6+ taps).
-- *Rapid*: mash as fast as you can (roughly 8–10 taps per second, 4+ taps).
+- *Petting*: tap rhythm like slow typing (~3–4 taps per second, 6+ taps;
+  average gap must stay **≥ 215 ms**).
+- *Rapid / annoyed*: tap faster (~5 taps per second, 4+ taps; average gap must
+  be **< 215 ms**). The fastest setting that reliably works for most people is
+  about 0.2 s between taps (like a fast double-tap repeated 4+ times).
+- *Furious*: keep that fast pace for 8+ taps.
 - If you pause too long in the middle, the earlier taps resolve as their own
   gesture (e.g. 2 taps + pause = double tap).
-- For the 3 s hold in a test: hold down continuously — don't lift at 0.7 s.
+- For the 10 s sleep in a test: hold down continuously through the cute loop —
+  don't lift at 0.7 s.
 - The logs now always show the real tap count (e.g. `Taps: x2, avg gap 180 ms`),
   never `x0`. An empty sequence can never trigger a reaction.
+- The average gap in `Taps: ...` is measured between finger releases. For fast
+  tapping, use `Taps: x5, avg gap 200 ms` as a target.
 
 **Check touch input and reactions:**
 1. Send `touch` → shows `pin=`, `down=`, `pending=`, `taps=`, `ring=`, `irq=`,
@@ -196,10 +203,10 @@ After the last tap, the firmware waits for a short silence to decide the gesture
    - `sim triple` → next expression, `Taps: x3`
    - `sim pats` → cute, `Taps: x4`
    - `sim pet` → hearts, `Taps: x6, avg gap 240 ms`
-   - `sim rapid` → angry, `Taps: x5, avg gap 100 ms`
-   - `sim furious` → furious, `Taps: x8, avg gap 100 ms`
+   - `sim rapid` → angry, `Taps: x5, avg gap 200 ms`
+   - `sim furious` → furious, `Taps: x8, avg gap 190 ms`
    - `sim long` → cute loop after 0.7 s
-   - `sim sleep` → cute loop at 0.7 s, then sleep at 3 s
+   - `sim sleep` → cute loop at 0.7 s, then sleep at 10 s
 
 **Note:** the physical pad is single-zone, so gestures are distinguished by
 count and rhythm; there are no separate head/belly zones.
@@ -281,7 +288,7 @@ count and rhythm; there are no separate head/belly zones.
 **Sleep / wake manual tests:**
 - `sleep` → screen goes dark immediately, log `Sleeping (CLI)`.
 - `wake` → wakes, stretch pose; log `Woke (CLI)`.
-- Touch tests: hold 3 s → forced sleep; tap → wake (consumed).
+- Touch tests: hold 10 s → forced sleep; tap → wake (consumed).
 
 ---
 
@@ -443,8 +450,8 @@ Rapid taps - annoyed (angry|furious)
 Gentle pats - cute
 Long press - cute expression loop (20 s)
 Cute loop finished
-Hold 3s - forced sleep
-Sleeping (hold 3s)
+Hold 10s - forced sleep
+Sleeping (hold 10s)
 Sleeping (inactivity 2min)
 Touched - woke from sleep
 Night mode on (idle at night)
@@ -454,7 +461,7 @@ Night wake - night screen dismissed
 Mood decay -> N
 Sim: queued 2 tap(s), 180 ms apart
 Sim: long press (held 900 ms)
-Sim: hold 3 s (long press then sleep)
+Sim: hold 10 s (long press then sleep)
 touch: pin=0 down=0 pending=0 taps=0 ring=0 irq=14 dropped=0 skipped=2
 touch: lastGesture=double (1 s ago) lastTapLen=87 ms
 info: touch down=0 pending=0 taps=0 last=double irq=14 dropped=0
@@ -473,8 +480,9 @@ info: touch down=0 pending=0 taps=0 last=double irq=14 dropped=0
 | No reaction to touch, `touch` shows `irq=0` | Hardware path: check TTP223 VCC/GND/OUT to GPIO4 and that OUT goes HIGH when touched. Use `sim double` / `sim pet` to confirm firmware reactions |
 | `sim` says it is ignored | Wait for queued simulated taps to finish (about 2 s) or release the pad if it is being held |
 | `dropped=` increases in `touch` | Touch events overflowed the 32-event queue (only likely during a long network stall with constant tapping); release for a moment and retry |
-| Petting becomes angry (or vice versa) | Calm taps need avg gap ≥ 140 ms; rapid mashing needs avg gap < 140 ms |
-| Hold 3 s only starts cute loop | Keep holding without lifting through 3 s |
+| Petting becomes angry (or vice versa) | Calm taps need avg gap ≥ 215 ms; rapid mashing needs avg gap < 215 ms. Check the `Taps: xN, avg gap Y ms` log line |
+| Cannot get angry at all | Target `avg gap < 215 ms`: 4+ taps at about 0.2 s between taps (fast double-tap pace repeated). `sim rapid` proves the angry face works; `show angry` holds it directly |
+| Hold 10 s only starts cute loop | Keep holding without lifting through 10 s |
 | `Unknown command '0'` | Fixed: a bare expression number like `0` or `6` now selects that expression; you can also use `show 0` |
 | Night screen appears after 20 s idle | Expected between 22:00 and 06:00; tap once to dismiss, or use `night off` / `show` / `face` |
 | Board seems dead after 2 minutes | OLED is asleep — tap the pad or send `wake` over serial |
@@ -500,7 +508,7 @@ info: touch down=0 pending=0 taps=0 last=double irq=14 dropped=0
 - [ ] Triple tap: next expression
 - [ ] Gentle pats, petting (hearts), rapid mashing (angry), furious mashing
 - [ ] Long press 0.7 s: 20 s cute loop
-- [ ] Hold 3 s: forced sleep
+- [ ] Hold 10 s: forced sleep
 - [ ] Wake tap: waking pose, tap consumed
 - [ ] Persistence: set mood/bond, reboot, `State loaded` matches
 - [ ] `reset` restores defaults

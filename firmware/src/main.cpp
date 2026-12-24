@@ -12,7 +12,7 @@
 //     circadian rhythm (sleepy nights, lively mornings, calm evenings)
 //   - Touch gestures: interrupt-driven (no taps missed), single / double /
 //     triple / rapid taps / petting / 0.7 s long press (cute loop) /
-//     3 s hold (sleep)
+//     10 s hold (sleep)
 //   - Mood + bond + touch counter persisted in NVS with offline decay
 //   - Night mode (dim moon+stars+clock screen after 20 s idle, 22:00-06:00)
 //   - Special-date overlays (Christmas, New Year, Friday, Monday)
@@ -57,14 +57,14 @@ const unsigned long FRAME_MS_FACE      = 40;     // 25 fps
 const unsigned long FRAME_MS_INFO      = 250;
 const unsigned long FRAME_MS_NIGHT     = 150;
 const unsigned long LONG_PRESS_MS      = 700;
-const unsigned long HOLD_SLEEP_MS      = 3000;
+const unsigned long HOLD_SLEEP_MS      = 10000;  // 10 s continuous hold -> OLED sleep
 const unsigned long SLEEP_TIME         = 120000; // 2 min inactivity -> OLED off
 const unsigned long NIGHT_IDLE_MS      = 20000;  // 20 s idle at night -> night screen
 const unsigned long WEATHER_INTERVAL   = 900000; // 15 min
 const unsigned long WIFI_RETRY_INTERVAL = 30000;
 const unsigned long TAP_FIRST_GAP_MS   = 320;    // silence after 1 tap -> resolves faster
 const unsigned long TAP_GAP_MS         = 380;    // silence after 2+ taps (triple/petting)
-const unsigned long TAP_RAPID_MS       = 140;    // avg gap below this = rapid mashing
+const unsigned long TAP_RAPID_MS       = 215;    // avg release gap below 215 ms (~5 taps/sec) = rapid mashing
 const unsigned long TOUCH_DEBOUNCE_US  = 8000;   // 8 ms edge debounce in the ISR
 const unsigned long SIM_TAP_LEN_MS     = 35;     // simulated finger-down duration
 const unsigned long CUTE_LOOP_MS       = 20000;
@@ -919,13 +919,13 @@ void onTouchRelease(uint32_t ts) {
     return;                      // consumed by wake / night exit
   }
   if (duration >= HOLD_SLEEP_MS && !sleeping) {
-    // loop was blocked during the hold: catch the 3 s sleep now
+    // loop was blocked during the hold: catch the 10 s sleep now
     tapPending = false;
     tapCount = 0;
     gestureConsumed = true;
     setLastGesture("sleep");
-    enterSleep("hold 3s");
-    Serial.println("Hold 3s - forced sleep");
+    enterSleep("hold 10s");
+    Serial.println("Hold 10s - forced sleep");
     return;
   }
   if (longPressFired) return;    // long press already started the cute loop
@@ -959,8 +959,8 @@ void serviceTouchHolds(unsigned long now) {
     tapPending = false;
     tapCount = 0;
     setLastGesture("sleep");
-    enterSleep("hold 3s");
-    Serial.println("Hold 3s - forced sleep");
+    enterSleep("hold 10s");
+    Serial.println("Hold 10s - forced sleep");
   }
 }
 
@@ -1152,9 +1152,9 @@ void processCommand(String line) {
     } else if (arg == "pet") {
       scheduleSimTaps(6, 240);
     } else if (arg == "rapid") {
-      scheduleSimTaps(5, 100);
+      scheduleSimTaps(5, 200);   // ~5 taps/sec: below the 215 ms angry threshold
     } else if (arg == "furious") {
-      scheduleSimTaps(8, 100);
+      scheduleSimTaps(8, 190);
     } else if (arg == "long") {
       uint32_t base = (uint32_t)millis() + 40;
       enqueueTouchEvent(base, true);
@@ -1163,8 +1163,8 @@ void processCommand(String line) {
     } else if (arg == "sleep") {
       uint32_t base = (uint32_t)millis() + 40;
       enqueueTouchEvent(base, true);
-      enqueueTouchEvent(base + 3200, false);
-      Serial.println("Sim: hold 3 s (long press then sleep)");
+      enqueueTouchEvent(base + 10200, false);
+      Serial.println("Sim: hold 10 s (long press then sleep)");
     } else {
       Serial.println("Usage: sim <tap|double|triple|pats|pet|rapid|furious|long|sleep>");
     }
