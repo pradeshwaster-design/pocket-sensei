@@ -1,0 +1,26 @@
+# Local WiFi credentials (never commit)
+firmware/include/secrets.h
+
+# PlatformIO build artifacts
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Compiled binaries
+*.bin
+*.elf
+*.map
+
+# Python
+__pycache__/
+*.pyc
+
+# Archives and logs
+*.zip
+*.log
