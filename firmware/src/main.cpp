@@ -1650,6 +1650,40 @@ void maintainWiFi() {
 }
 
 // =====================================
+// BOOT SPLASH
+// =====================================
+// Animated loading screen (~1.5 s): title, greeting, bouncy mini face, stage
+// status text with animated dots and a smoothly filling progress bar. The real
+// init (NVS state, touch interrupt, OLED) is already done and WiFi association
+// runs in the background while this plays.
+void playBootSplash() {
+  struct BootStage { const char* label; int pct; unsigned long ms; };
+  static const BootStage kStages[] = {
+    { "Loading state",  18, 180 },
+    { "Touch ready",    36, 220 },
+    { "Joining WiFi",   62, 420 },
+    { "Almost ready",   86, 320 },
+    { "Ready",         100, 280 },
+  };
+  const int n = (int)(sizeof(kStages) / sizeof(kStages[0]));
+  int prevPct = 0;
+  for (int i = 0; i < n; i++) {
+    unsigned long stageStart = millis();
+    unsigned long dur = kStages[i].ms;
+    while (true) {
+      unsigned long now = millis();
+      unsigned long el = now - stageStart;
+      float f = (el >= dur) ? 1.0f : (float)el / (float)dur;
+      int pct = prevPct + (int)((float)(kStages[i].pct - prevPct) * f + 0.5f);
+      renderBootSplash(now, pct, kStages[i].label);
+      if (el >= dur) break;
+      delay(28);   // ~25-30 fps splash animation
+    }
+    prevPct = kStages[i].pct;
+  }
+}
+
+// =====================================
 // SETUP
 // =====================================
 void setup() {
@@ -1676,16 +1710,23 @@ void setup() {
   oled.begin();
   oled.setContrast(BRIGHT_NORMAL);
 
-  // boot splash
-  oled.clearBuffer();
-  oled.setFont(u8g2_font_6x12_tf);
-  oled.drawStr(14, 22, "POCKET SENSEI");
-  oled.drawStr(20, 40, "Hello friend!");
-  oled.sendBuffer();
+  printHelp();
+  Serial.println("Touch: interrupt ready on GPIO4 (falling/rising edges, 8 ms debounce)");
+
+  // Kick off WiFi association before the splash so it progresses in the background.
+  startWiFi();
+  lastWiFiAttempt = millis();
+
+  // Animated boot splash with loading bar + face animation.
+  playBootSplash();
+
+  // Ignore any touches made during the splash so they don't queue up as gestures.
+  TouchEvent ev;
+  while (peekTouchEvent(ev)) popTouchEvent();
 
   unsigned long now = millis();
   lastActivity = now;
-  lastFrame = now;
+  lastFrame = now - FRAME_MS_FACE;   // draw the first face immediately
   lastMoodDecay = now;
   lastStateSave = now;
   lastTimeRefresh = 0;
@@ -1698,14 +1739,6 @@ void setup() {
   hasPending = false;
   reactionUntil = now + 1800;
   holdUntil = reactionUntil;
-
-  printHelp();
-  Serial.println("Touch: interrupt ready on GPIO4 (falling/rising edges, 8 ms debounce)");
-
-  startWiFi();
-  lastWiFiAttempt = now;
-
-  delay(900);
 }
 
 // =====================================

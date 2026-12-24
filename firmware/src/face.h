@@ -98,3 +98,7 @@ void renderFace(const FaceContext& ctx);
 
 // Night screen: crescent moon, twinkling stars, floating Zzz and clock.
 void renderNight(uint32_t now, const char* clockText, int ox, int oy);
+
+// Animated boot splash: title, greeting, bouncy mini face, status text with
+// animated dots and a progress bar (percent 0..100).
+void renderBootSplash(uint32_t now, int percent, const char* status);

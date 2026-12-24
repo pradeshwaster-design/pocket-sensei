@@ -1069,6 +1069,76 @@ void renderNight(uint32_t now, const char* clockText, int ox, int oy) {
 }
 
 // =====================================================
+// Animated boot splash
+// =====================================================
+void renderBootSplash(uint32_t now, int percent, const char* status) {
+  gOX = 0; gOY = 0; gGX = 0; gGY = 0; gBlink = false; gNow = now;
+  if (percent < 0) percent = 0;
+  if (percent > 100) percent = 100;
+  oled.clearBuffer();
+
+  // --- title with twinkling corner stars ---
+  const char* title = "POCKET SENSEI";
+  const uint8_t* titleFont = u8g2_font_6x12_tf;
+  int tw = textWidth(title, titleFont);
+  text((128 - tw) / 2, 12, title, titleFont);
+  int tph = (int)((now / 160) % 4);
+  int ts = (tph == 0) ? 1 : (tph == 1) ? 3 : (tph == 2) ? 2 : 1;
+  int lx = 10, rx = 117, cy = 8;
+  if (ts >= 2) {
+    oled.drawHLine(lx - ts, cy, 2 * ts + 1);
+    oled.drawVLine(lx, cy - ts, 2 * ts + 1);
+    oled.drawHLine(rx - ts, cy, 2 * ts + 1);
+    oled.drawVLine(rx, cy - ts, 2 * ts + 1);
+  } else {
+    oled.drawPixel(lx, cy);
+    oled.drawPixel(rx, cy);
+  }
+
+  // --- greeting with two little bouncing hearts ---
+  const char* hi = "Hello friend!";
+  const uint8_t* hiFont = u8g2_font_5x8_tf;
+  int hw = textWidth(hi, hiFont);
+  text((128 - hw) / 2, 23, hi, hiFont);
+  heart(19, 19 + (int)((now / 220) % 2), 3, 1);
+  heart(109, 19 + (int)(((now + 220) / 220) % 2), 3, 1);
+
+  // --- bouncy mini face: round eyes that blink and glance, small smile ---
+  int fy = 35 + iround(1.1f * sinf((float)now / 300.0f));
+  bool blink = ((now + 400) % 1700) < 110;
+  int look = iround(2.0f * sinf((float)now / 700.0f));
+  if (blink) {
+    arc(47, fy - 1, 5, 40, 140, 1);
+    arc(81, fy - 1, 5, 40, 140, 1);
+  } else {
+    disc(47 + look, fy, 5, 1);
+    disc(45 + look, fy - 2, 1, 0);
+    disc(81 + look, fy, 5, 1);
+    disc(79 + look, fy - 2, 1, 0);
+  }
+  arc(64, fy + 1, 6, 25, 155, 1);
+
+  // --- status text with animated trailing dots + percentage ---
+  char line[48];
+  const char* st = (status && status[0]) ? status : "Starting";
+  int nd = (int)((now / 280) % 4);
+  snprintf(line, sizeof(line), "%s%.*s %d%%", st, nd, "...", percent);
+  const uint8_t* stFont = u8g2_font_5x8_tf;
+  int sw = textWidth(line, stFont);
+  text((128 - sw) / 2, 52, line, stFont);
+
+  // --- progress bar (rounded frame + growing fill) ---
+  const int bx = 12, by = 55, bw = 104, bh = 8;
+  setC(1);
+  oled.drawRFrame(bx, by, bw, bh, 3);
+  int fw = ((bw - 4) * percent) / 100;
+  if (fw > 0) oled.drawBox(bx + 2, by + 2, fw, bh - 4);
+
+  gOX = 0; gOY = 0;
+  oled.sendBuffer();
+}
+
+// =====================================================
 // Names
 // =====================================================
 static const char* kExprNames[EXPR_COUNT] = {

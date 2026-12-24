@@ -11,6 +11,7 @@ and [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned next.
 
 - **FaceEngine with 37 vector expressions** — neutral, smile, happy, excited, laugh, wink, love, kiss, cute, shy, sad, cry, angry, furious, surprised, curious, suspicious, confused, thinking, bored, sleepy, asleep, waking, dizzy, ko, sick, cold, hot, scared, mischief, proud, zen, robot, enraged, livid, bliss, euphoric
 - **Blink-hide transitions** — every expression swap happens behind a quick blink (eyes close, pose changes, eyes open)
+- **Animated boot splash** — ~1.5 s power-on screen with `POCKET SENSEI` + `Hello friend!`, twinkling corner stars, bouncing hearts, a bouncy blinking mini face, and a stage status line (`Loading state → Touch ready → Joining WiFi → Almost ready → Ready`) with animated dots and a smoothly filling progress bar
 - **Idle life** — automatic blinks (including double blinks), eye saccades, micro-bob, weighted mood-based expression picks and a circadian rhythm (sleepy nights, lively mornings, calm evenings)
 - **Live-escalating touch gestures** — single tap toggles face/info, double tap = love reaction, triple tap = next expression; fast tapping reacts live and escalates 4 angry → 8 furious → 12 enraged → 16 livid, calm petting escalates live 4 cute → 6 love → 10 bliss → 15 euphoric; holding soothes by duration (0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric); double tap + hold the third press 10 s = sleep (petting and hold soothing never trigger sleep)
 - **Mood, bond and touch counter** — persisted in NVS with runtime decay (1 per 5 min) and offline decay (1 per hour away); shown on the info screen as `M<mood> B<bond>`
@@ -121,7 +122,8 @@ Then edit `secrets.h`:
 
 ## Firmware behaviour
 
-- Boots into the animated face (smile → idle engine); WiFi connects in the background
+- Power-on plays the **animated boot splash** (title, greeting, bouncy mini face, stage status + progress bar, ~1.5 s); touches during the splash are ignored
+- Boots into the animated face (smile → idle engine); WiFi connects in the background (association is started just before the splash and finishes on its own)
 - Connects to the configured 2.4 GHz hotspot, retrying every 30 s if unavailable
 - On connect: syncs the clock over NTP (UTC+5:30) and fetches current weather
   from Open-Meteo (refreshed every 15 minutes), playing a 6 s weather reaction
@@ -206,7 +208,7 @@ reset
 - [x] Full Pocket Sensei application ported (SSD1306 driver, direct WiFi with retry, touch input with pull-down, sleep/wake fix)
 - [x] Verified on hardware: WiFi connect, weather fetch, short tap (screen toggle), long press (soothing)
 - [x] Verified on hardware: OLED sleep after 2 minutes of inactivity
-- [x] **Phase 1 firmware** — FaceEngine + 37 expressions, idle life, gesture engine, mood/bond NVS, night mode, events, weather reactions, 400 kHz I2C, anti-burn-in drift
+- [x] **Phase 1 firmware** — FaceEngine + 37 expressions, animated boot splash with loading bar + mini face, idle life, gesture engine, mood/bond NVS, night mode, events, weather reactions, 400 kHz I2C, anti-burn-in drift
 - [x] Phase 1 serial verification: all 37 expressions render without crash; WiFi/NTP/weather/Christmas event; auto night mode at 20 s idle; inactivity sleep at 2 min; CLI commands (show/next/face/info/stats/mood/bond/weather/icon/event/night/sleep/wake/reset/touch/sim)
 - [x] Interrupt-driven touch input + fixed gesture tap count (all gesture branches verified with `sim` over serial)
 - [x] Live escalation verified with `sim`: rapid tapping 4 angry → 8 furious → 12 enraged → 16 livid; calm petting 4 cute → 6 love → 10 bliss → 15 euphoric; hold soothing 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric (10.5 s hold stays awake and lingers); double-tap + 10 s third-press hold sleeps with on-screen countdown + progress bar and per-second serial countdown; early release cancels; triple tap still works

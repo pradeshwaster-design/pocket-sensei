@@ -31,6 +31,32 @@ Only one program can hold COM5 at a time, so close the console before uploading.
 > While the board is asleep the OLED is off and it only prints when something
 > happens. Tap the touch pad (or send `wake`) to wake it.
 
+### What you should see on boot (animated splash)
+
+After reset or power-on the OLED plays a ~1.5 s boot animation:
+
+1. **Title row** — `POCKET SENSEI` with two twinkling stars in the corners
+   (they pulse big → small → dot).
+2. **Greeting row** — `Hello friend!` flanked by two little bouncing hearts.
+3. **Bouncy mini face** — two round shiny eyes that glance left/right and blink
+   every ~1.7 s, with a small smile; the whole face bobs gently up and down.
+4. **Status line** — moves through the stages with animated trailing dots and a
+   percentage:
+   `Loading state... 18%` → `Touch ready... 36%` → `Joining WiFi... 62%` →
+   `Almost ready... 86%` → `Ready 100%`.
+5. **Progress bar** — a rounded bar along the bottom fills smoothly from 0 to
+   100% across those stages.
+
+Then the splash disappears and the normal **smile** face starts (idle engine takes
+over: blinks, glances, mood picks). Taps or holds on the touch pad **during the
+splash are ignored**, so don't start a gesture until the face appears.
+
+> The stages are boot pacing/feedback: by the time the splash starts, NVS state
+> (`loadState()`), the touch interrupt and the OLED are already initialised, and
+> WiFi association was kicked off just before it. `Joining WiFi` is a status
+> label, not a blocking wait — the actual `WiFi connected` / NTP / weather logs
+> can appear during the splash or a few seconds after it.
+
 ### What the serial log should show at boot
 
 ```
@@ -45,7 +71,10 @@ Weather reaction: happy + Clear icon, 25 C
 Event: Christmas
 ```
 
-The exact order can vary slightly (NTP/weather take a few seconds).
+The exact order can vary slightly (NTP/weather take a few seconds). The boot
+splash itself prints nothing extra to serial — the `Touch: interrupt ready`
+line is printed just before it starts, and `WiFi connected` / `NTP synced` /
+`Weather updated` arrive whenever the background connection completes.
 
 ---
 
@@ -681,6 +710,7 @@ info: live=none x0 lvl=0 sleepCand=0 sleepArmed=0 sootheLvl=0
 
 ## 12. Feature checklist
 
+- [ ] Animated boot splash: `POCKET SENSEI` + twinkling stars, `Hello friend!` + bouncing hearts, bouncy blinking mini face, stage status with dots (`Loading state` → `Touch ready` → `Joining WiFi` → `Almost ready` → `Ready`), progress bar smoothly fills to 100%, then smile face appears (~1.5 s); taps during splash are ignored
 - [ ] Boot logs: WiFi, NTP, weather, `Event: Christmas`
 - [ ] All 37 expressions via `list` + `show` (or triple tap), including `enraged` (33), `livid` (34), `bliss` (35), `euphoric` (36)
 - [ ] New animations: `enraged` flames/steam/shake, `livid` bolts/jagged maw/invert flash, `bliss` drifting hearts/sparkles, `euphoric` bouncing hearts
