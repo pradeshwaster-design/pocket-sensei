@@ -82,7 +82,7 @@ h1 { margin: 0; font-size: 22px; letter-spacing: 0.4px; font-weight: 700; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .row.between { justify-content: space-between; }
 .spacer { flex: 1 1 auto; }
-button, select, input[type="text"], input[type="password"] { font: inherit; color: var(--ink); }
+button, select, input[type="text"], input[type="password"], input[type="number"], input[type="time"] { font: inherit; color: var(--ink); }
 button {
   cursor: pointer; border: 1px solid #29405c; background: #152135; border-radius: 10px;
   padding: 8px 12px; font-size: 13px; transition: background 0.12s, border-color 0.12s, transform 0.06s;
@@ -127,8 +127,39 @@ button.expr.active .nm { color: #eafffb; font-weight: 600; }
 .field .val { width: 34px; text-align: right; font-family: var(--mono); font-size: 13px; }
 .subhead { margin: 14px 0 6px; font-size: 11px; letter-spacing: 0.8px; text-transform: uppercase; color: var(--muted); }
 .subhead:first-of-type { margin-top: 4px; }
-select, input[type="text"], input[type="password"] { width: 100%; background: #0b1422; border: 1px solid #23384f; border-radius: 10px; padding: 8px 10px; outline: none; }
-select:focus, input[type="text"]:focus, input[type="password"]:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(94, 234, 212, 0.12); }
+select, input[type="text"], input[type="password"], input[type="number"], input[type="time"] { width: 100%; background: #0b1422; border: 1px solid #23384f; border-radius: 10px; padding: 8px 10px; outline: none; }
+select:focus, input[type="text"]:focus, input[type="password"]:focus, input[type="number"]:focus, input[type="time"]:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(94, 234, 212, 0.12); }
+/* focus timer & alarms */
+.timer-layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 18px; margin-top: 8px; }
+.timer-display { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: 4px 0 2px; }
+.timer-big { font-family: var(--mono); font-size: 46px; font-weight: 700; letter-spacing: 2px; line-height: 1.05; color: #eafffb; }
+.timer-sub { color: var(--muted); font-size: 12.5px; }
+.timer-progress { height: 10px; border-radius: 999px; background: #16233a; overflow: hidden; margin: 8px 0 4px; }
+.timer-progress > i { display: block; height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, var(--accent2), var(--accent)); transition: width 0.3s linear; }
+.timer-progress.break > i { background: linear-gradient(90deg, #f472b6, #fbbf24); }
+.timer-progress.ring > i { background: linear-gradient(90deg, var(--danger), var(--warm)); }
+.ring-banner { display: none; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid #7a2a3c; background: linear-gradient(90deg, rgba(251, 113, 133, 0.2), rgba(251, 191, 36, 0.08)); color: #ffe1e6; font-size: 13px; }
+.ring-banner.show { display: flex; }
+.ring-banner .ring-text { flex: 1 1 180px; font-family: var(--mono); font-size: 12.5px; }
+.dur-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin: 10px 0 8px; }
+.dur-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 10px; letter-spacing: 0.5px; text-transform: uppercase; color: var(--muted); }
+.dur-grid input { width: 100%; padding: 6px 4px; text-align: center; font-family: var(--mono); font-size: 12.5px; }
+.alarm-list { display: flex; flex-direction: column; gap: 6px; }
+.alarm-list .empty { color: var(--muted); font-size: 12.5px; padding: 6px 2px; }
+.alarm-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border-radius: 12px; border: 1px solid #1d3048; background: var(--panel2); }
+.alarm-item.off { opacity: 0.62; }
+.alarm-item.ringing { border-color: var(--danger); box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.3), 0 0 16px rgba(251, 113, 133, 0.18); }
+.alarm-item .al-time { font-family: var(--mono); font-size: 19px; font-weight: 700; color: #eafffb; min-width: 64px; }
+.alarm-item .al-meta { flex: 1 1 110px; min-width: 0; }
+.alarm-item .al-label { font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alarm-item .al-days { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+.alarm-item .al-btns { display: flex; flex-wrap: wrap; gap: 5px; }
+.alarm-item .al-btns button { padding: 5px 8px; font-size: 11.5px; border-radius: 8px; }
+.alarm-form { margin-top: 10px; padding: 10px; border-radius: 12px; border: 1px solid #24405e; background: #0b1524; }
+.alarm-form-title { font-size: 11px; letter-spacing: 0.8px; text-transform: uppercase; color: var(--accent); margin-bottom: 8px; }
+.day-row { display: flex; flex-wrap: wrap; gap: 5px 8px; align-items: center; }
+.day-row label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #c7dcee; padding: 3px 7px; border-radius: 999px; border: 1px solid #22384f; background: #0d1828; cursor: pointer; }
+.day-row input { accent-color: var(--accent); margin: 0; }
 .sim-group { margin-bottom: 10px; }
 .sim-group:last-child { margin-bottom: 0; }
 .sim-btns { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -161,7 +192,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 .toast.info { border-color: #36577e; color: #d6e9ff; }
 @media (max-width: 980px) {
   .col-5, .col-7, .col-6 { grid-column: span 12; }
-  .wifi-layout { grid-template-columns: minmax(0, 1fr); }
+  .wifi-layout, .timer-layout { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 560px) {
   .wrap { padding: 12px 10px 28px; }
@@ -169,6 +200,8 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   .tile.wide { grid-column: span 2; }
   h1 { font-size: 19px; }
   .card { padding: 12px; }
+  .timer-big { font-size: 38px; }
+  .dur-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 </style>
 </head>
@@ -260,8 +293,95 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
           <div class="v small" id="stLoop">-</div>
         </div>
         <div class="tile wide">
+          <div class="k">Focus timer</div>
+          <div class="v small" id="stTimer">-</div>
+          <div class="meter"><i id="barTimer"></i></div>
+        </div>
+        <div class="tile wide">
           <div class="k">Touch engine</div>
           <div class="v small" id="stTouchDbg">-</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card col-12" id="timerCard">
+      <div class="row between" style="margin-bottom:4px">
+        <div>
+          <h2>Focus timer &amp; alarms</h2>
+          <p class="hint" style="margin-bottom:0">Pomodoro cycles or a single countdown on the OLED. On the timer screen: tap = start/pause, double-tap = skip (Pomodoro), triple-tap = face, hold = reset. On a ring screen: tap = dismiss, hold = snooze (alarm) or reset. Settings and alarms are saved in NVS.</p>
+        </div>
+        <div class="chips" style="margin-top:0">
+          <span class="chip">phase <b id="tmPhase">-</b></span>
+          <span class="chip">status <b id="tmStatus">-</b></span>
+        </div>
+      </div>
+      <div class="timer-layout">
+        <div>
+          <div id="tmRingBanner" class="ring-banner" role="status">
+            <span id="tmRingText" class="ring-text">RINGING</span>
+            <button type="button" id="tmRingDismiss" class="small primary">Dismiss</button>
+            <button type="button" id="tmRingSnooze" class="small warm">Snooze 5 min</button>
+          </div>
+          <div class="timer-display">
+            <div class="timer-big" id="tmBig">--:--</div>
+            <div class="timer-sub" id="tmSub">loading timer...</div>
+          </div>
+          <div class="timer-progress" id="tmProgressWrap"><i id="tmProgress"></i></div>
+          <div class="row" style="margin:10px 0 6px">
+            <button type="button" id="tmStartPomo" class="primary">Start Pomodoro</button>
+            <button type="button" id="tmStartTimer" class="warm">Start timer</button>
+            <button type="button" id="tmToggle">Pause</button>
+            <button type="button" id="tmSkip">Skip phase</button>
+            <button type="button" id="tmReset">Reset</button>
+            <button type="button" id="tmShow">Show on OLED</button>
+            <button type="button" id="tmHide">Show face</button>
+          </div>
+          <div class="dur-grid">
+            <label>Focus min <input type="number" id="cfgWork" min="1" max="180" step="1" inputmode="numeric"></label>
+            <label>Short min <input type="number" id="cfgShort" min="1" max="60" step="1" inputmode="numeric"></label>
+            <label>Long min <input type="number" id="cfgLong" min="1" max="120" step="1" inputmode="numeric"></label>
+            <label>Rounds <input type="number" id="cfgRounds" min="1" max="12" step="1" inputmode="numeric"></label>
+            <label>Timer min <input type="number" id="cfgTimer" min="1" max="180" step="1" inputmode="numeric"></label>
+          </div>
+          <div class="row">
+            <button type="button" id="cfgSave" class="small primary">Save durations</button>
+            <span class="form-note" style="margin:0">Focus 1-180, short break 1-60, long break 1-120, rounds 1-12, timer 1-180 minutes.</span>
+          </div>
+        </div>
+        <div>
+          <div class="row between" style="margin-bottom:8px">
+            <div class="subhead" style="margin:0">Daily alarms (up to 4)</div>
+            <button type="button" id="alarmNewBtn" class="small">New alarm</button>
+          </div>
+          <div id="alarmList" class="alarm-list"><div class="empty">Loading alarms...</div></div>
+          <form id="alarmForm" class="alarm-form" autocomplete="off" style="display:none">
+            <div class="alarm-form-title" id="alarmFormTitle">New alarm</div>
+            <input type="hidden" id="alarmId" value="0">
+            <div class="row" style="margin-bottom:8px">
+              <input type="time" id="alarmTime" required aria-label="Alarm time" style="flex:0 1 130px;width:auto">
+              <input type="text" id="alarmLabel" maxlength="16" placeholder="Label (optional, 16 chars)" aria-label="Alarm label" style="flex:1 1 150px;width:auto">
+            </div>
+            <div class="day-row" id="alarmDays">
+              <label><input type="checkbox" data-day="0"> Sun</label>
+              <label><input type="checkbox" data-day="1"> Mon</label>
+              <label><input type="checkbox" data-day="2"> Tue</label>
+              <label><input type="checkbox" data-day="3"> Wed</label>
+              <label><input type="checkbox" data-day="4"> Thu</label>
+              <label><input type="checkbox" data-day="5"> Fri</label>
+              <label><input type="checkbox" data-day="6"> Sat</label>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <button type="button" class="small" data-alarm-days="daily">Every day</button>
+              <button type="button" class="small" data-alarm-days="weekdays">Weekdays</button>
+              <button type="button" class="small" data-alarm-days="weekends">Weekends</button>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <button type="submit" class="small primary">Save alarm</button>
+              <button type="button" id="alarmCancel" class="small">Cancel</button>
+              <span class="form-note" style="margin:0">Alarms need valid NTP time; each fires once per day at its local time.</span>
+            </div>
+          </form>
+          <p class="form-note">Rings for 60 s. Tap the device to dismiss, hold to snooze an alarm for 5 minutes, or use the buttons here. Alarms are checked once per minute and fire on the matching weekday.</p>
         </div>
       </div>
     </section>
@@ -415,6 +535,11 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   var eventDirty = false;
   var scanPolling = false;
   var portalWasTrying = false;
+  var alarms = [];
+  var alarmsLoaded = false;
+  var alarmFormOpen = false;
+  var cfgDirty = false;
+  var lastAlarmUiKey = '';
 
   function showToast(msg, kind) {
     var t = $('toast');
@@ -471,6 +596,19 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   function fmtKb(b) { return (b / 1024).toFixed(1) + ' KB'; }
   function setText(id, txt) { var el = $(id); if (el) el.textContent = txt; }
   function setClass(id, cls) { var el = $(id); if (el) el.className = cls; }
+  function pad2(n) { n = Math.floor(n); return (n < 10 ? '0' : '') + n; }
+  function fmtMs(ms) {
+    var s = Math.max(0, Math.ceil((ms || 0) / 1000));
+    return pad2(Math.floor(s / 60)) + ':' + pad2(s % 60);
+  }
+  // countdown extrapolated between 2 s status polls while the timer runs
+  function timerRemainingMs(d) {
+    var tm = d && d.timer ? d.timer : null;
+    if (!tm) return 0;
+    var rem = tm.remainingMs || 0;
+    if (tm.status === 'running' && d.__recvAt) rem = Math.max(0, rem - (Date.now() - d.__recvAt));
+    return rem;
+  }
 
   // ---------- OLED preview ----------
   var OLED_W = 256, OLED_H = 128;
@@ -742,6 +880,89 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     c.restore();
   }
 
+  function roundRectPath(c, x, y, w, h, r) {
+    if (w < 0) w = 0;
+    if (h < 0) h = 0;
+    r = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+    c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+    c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y);
+    c.closePath();
+  }
+
+  // Mirrors focus.cpp drawTimerNormal(): top bar, big MM:SS, progress bar, hint
+  function drawTimerPreview(c, d) {
+    var tm = d.timer || {};
+    var ink = '#dcf5ff', dim = '#8fb3c7';
+    c.save();
+    c.fillStyle = ink; c.strokeStyle = ink;
+    c.font = 'bold 12px ui-monospace, Consolas, monospace';
+    c.textAlign = 'left';
+    var top = 'TIMER';
+    if (tm.kind === 'pomodoro') {
+      if (tm.phase === 'work') top = 'FOCUS ' + tm.round + '/' + tm.rounds;
+      else if (tm.phase === 'short_break') top = 'SHORT BREAK';
+      else top = 'LONG BREAK';
+    }
+    c.fillText(top, 5, 18);
+    if (d.timeValid && d.time) {
+      c.fillStyle = dim; c.font = '10px ui-monospace, Consolas, monospace'; c.textAlign = 'right';
+      c.fillText(d.time, 251, 18);
+    }
+    c.fillStyle = ink; c.textAlign = 'center';
+    c.font = 'bold 40px ui-monospace, Consolas, monospace';
+    c.fillText(fmtMs(timerRemainingMs(d)), 128, 72);
+    var total = tm.totalMs || 0, rem = timerRemainingMs(d);
+    var frac = total > 0 ? Math.max(0, Math.min(1, (total - rem) / total)) : 0;
+    c.lineWidth = 2.5; c.strokeStyle = ink;
+    roundRectPath(c, 16, 84, 224, 16, 6); c.stroke();
+    if (frac > 0) { c.fillStyle = ink; roundRectPath(c, 20, 88, 216 * frac, 8, 3); c.fill(); }
+    c.fillStyle = dim; c.font = '9px ui-monospace, Consolas, monospace'; c.textAlign = 'center';
+    var hint = 'READY - Tap: start  Hold: reset';
+    if (tm.status === 'running') hint = 'Tap: pause  Hold: reset';
+    else if (tm.status === 'paused' && rem < total) hint = 'PAUSED - Tap: start  Hold: reset';
+    c.fillText(hint, 128, 122);
+    c.restore();
+  }
+
+  // Mirrors focus.cpp drawRingScreen(): alarm overlay or phase-done ring,
+  // pulsing by full-screen inversion every 450 ms like the OLED.
+  function drawRingPreview(c, d) {
+    var tm = d.timer || {};
+    var inv = (Math.floor(Date.now() / 450) % 2) === 1;
+    var ink = inv ? '#04070d' : '#e6f6ff';
+    var dim = inv ? '#1c2a38' : '#8fb3c7';
+    c.save();
+    if (inv) { c.fillStyle = '#e6f6ff'; c.fillRect(0, 0, OLED_W, OLED_H); }
+    var top, big, sub, hint, right = 'RINGING';
+    if (tm.alarmRinging) {
+      top = tm.alarmSnoozed ? 'SNOOZE' : 'ALARM';
+      big = tm.alarmTime || '--:--';
+      sub = tm.alarmLabel || "Time's up!";
+      hint = 'Tap: dismiss  Hold: snooze';
+    } else {
+      if (tm.kind === 'timer') { top = 'TIMER DONE'; big = 'TIME UP!'; sub = 'Duration ' + fmtMs(tm.totalMs) + ' complete'; }
+      else if (tm.phase === 'work') { top = 'WORK DONE'; big = 'BREAK!'; sub = (tm.nextPhaseLabel || 'Break') + ' ' + fmtMs(tm.nextMs) + ' ready'; }
+      else { top = 'BREAK DONE'; big = 'FOCUS!'; sub = 'Focus ' + fmtMs(tm.nextMs) + ' ready'; }
+      hint = 'Tap: dismiss  Hold: reset';
+      right = d.timeValid && d.time ? d.time : '';
+    }
+    c.fillStyle = ink; c.font = 'bold 12px ui-monospace, Consolas, monospace'; c.textAlign = 'left';
+    c.fillText(top, 5, 18);
+    if (right) { c.fillStyle = dim; c.font = '10px ui-monospace, Consolas, monospace'; c.textAlign = 'right'; c.fillText(right, 251, 18); }
+    c.fillStyle = ink; c.textAlign = 'center';
+    c.font = 'bold 40px ui-monospace, Consolas, monospace';
+    c.fillText(big, 128, 72);
+    c.font = 'bold 15px ui-monospace, Consolas, monospace';
+    c.fillText(sub, 128, 98);
+    c.fillStyle = dim; c.font = '9px ui-monospace, Consolas, monospace';
+    c.fillText(hint, 128, 122);
+    c.restore();
+  }
+
   function drawOled(d) {
     var c = octx;
     c.setTransform(1, 0, 0, 1, 0, 0);
@@ -750,6 +971,12 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     c.fillRect(0, 0, OLED_W, OLED_H);
     if (!d || !d.oled) return;
     if (d.oled.sleeping) { drawSleep(c, d); return; }
+    if (d.timer && d.timer.alarmRinging) { drawRingPreview(c, d); return; }
+    if (d.oled.screen === 'alarm') { drawRingPreview(c, d); return; }
+    if (d.oled.screen === 'timer') {
+      if (d.timer && d.timer.focusRinging) { drawRingPreview(c, d); return; }
+      drawTimerPreview(c, d); return;
+    }
     if (d.oled.screen === 'night') { drawNight(c, d); return; }
     if (d.oled.screen === 'info') { drawInfo(c, d); return; }
     drawFacePreview(c, d, d.oled.target || d.oled.pose);
@@ -801,6 +1028,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
   // ---------- status rendering ----------
   function applyStatus(d) {
+    d.__recvAt = Date.now();
     statusData = d;
     setText('fwBadge', 'v' + d.fw);
     var wifiPill = $('wifiPill');
@@ -903,7 +1131,185 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       ? 'Open the setup portal to enable connecting to a new network.'
       : (p.trying ? ('Joining "' + p.trySsid + '"... waiting for the device to connect.') : 'Pick a scanned network or type the SSID, enter the password and press Save & connect.');
 
+    updateTimerCard();
     markActiveExpression();
+  }
+
+  // ---------- focus timer card ----------
+  function updateTimerCard() {
+    var d = statusData;
+    if (!d || !d.timer) return;
+    var tm = d.timer;
+    var rem = timerRemainingMs(d);
+
+    setText('tmBig', fmtMs(rem));
+    var sub = (tm.kind === 'pomodoro' ? 'Pomodoro' : 'Countdown timer') + ' - ' + tm.phaseLabel;
+    if (tm.kind === 'pomodoro') sub += ' - round ' + tm.round + '/' + tm.rounds + ' (completed ' + tm.completedWork + ')';
+    sub += ' - next ' + tm.nextPhaseLabel + ' ' + fmtMs(tm.nextMs);
+    if (tm.status === 'paused') sub += ' - PAUSED';
+    else if (tm.status === 'idle') sub += ' - ready';
+    setText('tmSub', sub);
+
+    setText('tmPhase', tm.phaseLabel + (tm.kind === 'pomodoro' ? ' ' + tm.round + '/' + tm.rounds : ''));
+    var stTxt = tm.status;
+    if (tm.alarmRinging) stTxt = 'alarm ringing' + (tm.alarmSnoozed ? ' (snoozed)' : '');
+    else if (tm.focusRinging) stTxt = 'ringing';
+    setText('tmStatus', stTxt);
+
+    var frac = tm.totalMs > 0 ? Math.max(0, Math.min(1, (tm.totalMs - rem) / tm.totalMs)) : 0;
+    $('tmProgress').style.width = (frac * 100).toFixed(1) + '%';
+    $('tmProgressWrap').className = 'timer-progress' + ((tm.alarmRinging || tm.focusRinging) ? ' ring'
+      : ((tm.phase === 'short_break' || tm.phase === 'long_break') ? ' break' : ''));
+
+    // ring banner
+    var banner = $('tmRingBanner');
+    if (tm.alarmRinging) {
+      banner.className = 'ring-banner show';
+      setText('tmRingText', (tm.alarmSnoozed ? 'SNOOZE ALARM ' : 'ALARM ') + (tm.alarmTime || '') +
+        (tm.alarmLabel ? (' "' + tm.alarmLabel + '"') : '') + ' - ringing, ' + tm.ringSecLeft + ' s left');
+      $('tmRingSnooze').style.display = '';
+    } else if (tm.focusRinging) {
+      banner.className = 'ring-banner show';
+      var what = tm.phase === 'work' ? 'Focus session complete' : (tm.phase === 'timer' ? 'Timer complete' : 'Break complete');
+      setText('tmRingText', what + ' - next ' + tm.nextPhaseLabel + ' ' + fmtMs(tm.nextMs) + ' ready (' + tm.ringSecLeft + ' s left)');
+      $('tmRingSnooze').style.display = 'none';
+    } else {
+      banner.className = 'ring-banner';
+    }
+
+    // buttons
+    var tog = 'Start ' + (tm.kind === 'timer' ? 'timer' : 'Pomodoro');
+    if (tm.alarmRinging || tm.focusRinging) tog = 'Dismiss ring';
+    else if (tm.status === 'running') tog = 'Pause';
+    else if (tm.status === 'paused') tog = 'Resume';
+    $('tmToggle').textContent = tog;
+    $('tmSkip').disabled = !(tm.kind === 'pomodoro' && tm.status !== 'idle' && !tm.focusRinging && !tm.alarmRinging);
+    $('tmReset').disabled = (tm.status === 'idle' && !tm.focusRinging && !tm.alarmRinging);
+    $('tmHide').disabled = !!(tm.focusRinging || tm.alarmRinging);
+
+    // config inputs: never overwrite a field the user is editing
+    if (!cfgDirty) {
+      var sync = function (id, v) { var el = $(id); if (el && document.activeElement !== el) el.value = v; };
+      sync('cfgWork', tm.workMin);
+      sync('cfgShort', tm.shortBreakMin);
+      sync('cfgLong', tm.longBreakMin);
+      sync('cfgRounds', tm.rounds);
+      sync('cfgTimer', tm.timerMin);
+    }
+
+    // status tile
+    var tile = fmtMs(rem) + ' ' + tm.phaseLabel + ' - ' + tm.status;
+    if (tm.alarmRinging) tile = 'ALARM ' + (tm.alarmTime || '') + (tm.alarmLabel ? (' "' + tm.alarmLabel + '"') : '') + ' - ringing';
+    else if (tm.focusRinging) tile = 'RINGING - ' + tm.phaseLabel + ' done, next ' + tm.nextPhaseLabel;
+    setText('stTimer', tile);
+    $('barTimer').style.width = (frac * 100).toFixed(1) + '%';
+
+    // highlight the ringing alarm in the list
+    var key = tm.alarmRinging ? ('ring:' + tm.alarmId + ':' + (tm.alarmSnoozed ? 1 : 0)) : 'idle';
+    if (key !== lastAlarmUiKey) {
+      lastAlarmUiKey = key;
+      if (alarmsLoaded) renderAlarms();
+    }
+  }
+
+  function timerAction(body) {
+    return act(function () { return post('/api/timer', body); }, function (r) { return r.message || 'Timer updated'; });
+  }
+
+  // ---------- daily alarms ----------
+  function renderAlarms() {
+    var box = $('alarmList');
+    while (box.firstChild) box.removeChild(box.firstChild);
+    if (!alarms.length) {
+      var e = document.createElement('div'); e.className = 'empty';
+      e.textContent = 'No alarms yet. Press New alarm to add one (up to 4).';
+      box.appendChild(e); return;
+    }
+    var tm = (statusData && statusData.timer) ? statusData.timer : {};
+    alarms.forEach(function (a) {
+      var item = document.createElement('div');
+      item.className = 'alarm-item' + (a.enabled ? '' : ' off') +
+        ((tm.alarmRinging && tm.alarmId === a.id) ? ' ringing' : '');
+      var timeEl = document.createElement('div'); timeEl.className = 'al-time'; timeEl.textContent = a.time;
+      var meta = document.createElement('div'); meta.className = 'al-meta';
+      var lbl = document.createElement('div'); lbl.className = 'al-label'; lbl.textContent = a.label || 'Alarm';
+      var days = document.createElement('div'); days.className = 'al-days';
+      days.textContent = '#' + a.id + ' - ' + a.days + (a.enabled ? '' : ' - off');
+      meta.appendChild(lbl); meta.appendChild(days);
+      var btns = document.createElement('div'); btns.className = 'al-btns';
+      function mkBtn(text, cls, fn) {
+        var b = document.createElement('button'); b.type = 'button'; b.textContent = text; if (cls) b.className = cls;
+        b.addEventListener('click', fn); btns.appendChild(b);
+      }
+      mkBtn(a.enabled ? 'On' : 'Off', a.enabled ? '' : 'warm', function () {
+        act(function () { return post('/api/alarms/toggle', { id: a.id, enabled: !a.enabled }); },
+          function (r) { return r.message; }).then(function (r) { if (r) loadAlarms(); });
+      });
+      mkBtn('Edit', '', function () { openAlarmForm(a); });
+      mkBtn('Test', 'warm', function () {
+        act(function () { return post('/api/alarms/test', { id: a.id }); }, function (r) { return r.message; });
+      });
+      mkBtn('Delete', 'danger', function () {
+        if (!window.confirm('Delete alarm #' + a.id + ' (' + a.time + ')?')) return;
+        act(function () { return post('/api/alarms/delete', { id: a.id }); }, function (r) { return r.message; }).then(function (r) {
+          if (!r) return;
+          if (alarmFormOpen && $('alarmId').value === String(a.id)) closeAlarmForm();
+          loadAlarms();
+        });
+      });
+      item.appendChild(timeEl); item.appendChild(meta); item.appendChild(btns);
+      box.appendChild(item);
+    });
+  }
+
+  function loadAlarms() {
+    return api('/api/alarms').then(function (d) {
+      alarms = d.alarms || [];
+      alarmsLoaded = true;
+      renderAlarms();
+    }).catch(function () {
+      alarmsLoaded = false;
+      var box = $('alarmList');
+      while (box.firstChild) box.removeChild(box.firstChild);
+      var e = document.createElement('div'); e.className = 'empty'; e.textContent = 'Alarm list unavailable.';
+      box.appendChild(e);
+    });
+  }
+
+  function setAlarmDays(mask) {
+    var boxes = document.querySelectorAll('#alarmDays input[type="checkbox"]');
+    for (var i = 0; i < boxes.length; i++) {
+      var day = parseInt(boxes[i].dataset.day, 10);
+      boxes[i].checked = !!(mask & (1 << day));
+    }
+  }
+  function getAlarmDays() {
+    var boxes = document.querySelectorAll('#alarmDays input[type="checkbox"]');
+    var mask = 0;
+    for (var i = 0; i < boxes.length; i++) {
+      if (boxes[i].checked) mask |= (1 << parseInt(boxes[i].dataset.day, 10));
+    }
+    return mask;
+  }
+  function openAlarmForm(a) {
+    if (!a && alarms.length >= 4) {
+      showToast('All 4 alarm slots are in use - delete one first.', 'err');
+      return;
+    }
+    alarmFormOpen = true;
+    $('alarmForm').style.display = '';
+    $('alarmId').value = a ? String(a.id) : '0';
+    $('alarmFormTitle').textContent = a ? ('Edit alarm #' + a.id) : 'New alarm';
+    $('alarmTime').value = a ? a.time : '07:00';
+    $('alarmLabel').value = a ? (a.label || '') : '';
+    setAlarmDays(a ? a.daysMask : 0x7F);
+    if ($('alarmForm').scrollIntoView) $('alarmForm').scrollIntoView({ block: 'nearest' });
+    $('alarmTime').focus();
+  }
+  function closeAlarmForm() {
+    alarmFormOpen = false;
+    $('alarmForm').style.display = 'none';
+    $('alarmId').value = '0';
   }
 
   function refreshStatus() {
@@ -1046,8 +1452,97 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     });
   });
 
+  // ---------- focus timer & alarm wiring ----------
+  $('tmStartPomo').addEventListener('click', function () { timerAction({ action: 'start', mode: 'pomodoro' }); });
+  $('tmStartTimer').addEventListener('click', function () {
+    var raw = $('cfgTimer').value.trim();
+    var body = { action: 'start', mode: 'timer' };
+    if (raw !== '') {
+      var m = Number(raw);
+      if (!isFinite(m) || Math.floor(m) !== m || m < 1 || m > 180) {
+        showToast('Timer minutes must be an integer 1-180', 'err');
+        return;
+      }
+      body.minutes = m;
+    }
+    timerAction(body);
+  });
+  $('tmToggle').addEventListener('click', function () {
+    if (!statusData || !statusData.timer) return;
+    if (statusData.timer.alarmRinging || statusData.timer.focusRinging) { timerAction({ action: 'dismiss' }); return; }
+    timerAction({ action: 'toggle' });
+  });
+  $('tmSkip').addEventListener('click', function () { timerAction({ action: 'skip' }); });
+  $('tmReset').addEventListener('click', function () { timerAction({ action: 'reset' }); });
+  $('tmShow').addEventListener('click', function () { timerAction({ action: 'show' }); });
+  $('tmHide').addEventListener('click', function () { timerAction({ action: 'hide' }); });
+  $('tmRingDismiss').addEventListener('click', function () { timerAction({ action: 'dismiss' }); });
+  $('tmRingSnooze').addEventListener('click', function () { timerAction({ action: 'snooze' }); });
+
+  $('cfgWork').addEventListener('input', function () { cfgDirty = true; });
+  $('cfgShort').addEventListener('input', function () { cfgDirty = true; });
+  $('cfgLong').addEventListener('input', function () { cfgDirty = true; });
+  $('cfgRounds').addEventListener('input', function () { cfgDirty = true; });
+  $('cfgTimer').addEventListener('input', function () { cfgDirty = true; });
+  $('cfgSave').addEventListener('click', function () {
+    var body = { action: 'config' };
+    var fields = [
+      ['cfgWork', 'workMin', 1, 180],
+      ['cfgShort', 'shortBreakMin', 1, 60],
+      ['cfgLong', 'longBreakMin', 1, 120],
+      ['cfgRounds', 'rounds', 1, 12],
+      ['cfgTimer', 'timerMin', 1, 180]
+    ];
+    for (var i = 0; i < fields.length; i++) {
+      var raw = $(fields[i][0]).value.trim();
+      var v = Number(raw);
+      if (raw === '' || !isFinite(v) || Math.floor(v) !== v || v < fields[i][2] || v > fields[i][3]) {
+        showToast(fields[i][1] + ' must be an integer ' + fields[i][2] + '-' + fields[i][3], 'err');
+        return;
+      }
+      body[fields[i][1]] = v;
+    }
+    cfgDirty = false;
+    act(function () { return post('/api/timer', body); }, function (r) { return r.message || 'Settings saved'; })
+      .then(function (r) { if (r) refreshStatus(); });
+  });
+
+  $('alarmNewBtn').addEventListener('click', function () { openAlarmForm(null); });
+  $('alarmCancel').addEventListener('click', closeAlarmForm);
+  $('alarmForm').addEventListener('click', function (ev) {
+    var b = ev.target.closest ? ev.target.closest('button[data-alarm-days]') : null;
+    if (!b) return;
+    var preset = b.dataset.alarmDays;
+    setAlarmDays(preset === 'weekdays' ? 0x3E : (preset === 'weekends' ? 0x41 : 0x7F));
+  });
+  $('alarmForm').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var t = $('alarmTime').value.trim();
+    var parts = t.split(':');
+    var hh = parseInt(parts[0], 10), mm = parseInt(parts[1], 10);
+    if (parts.length !== 2 || !isFinite(hh) || !isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+      showToast('Enter a valid time (HH:MM)', 'err');
+      return;
+    }
+    var mask = getAlarmDays();
+    if (mask === 0) { showToast('Pick at least one day (or press Every day)', 'err'); return; }
+    var id = parseInt($('alarmId').value, 10) || 0;
+    var body = { hour: hh, minute: mm, daysMask: mask, label: $('alarmLabel').value, enabled: true };
+    if (id > 0) {
+      body.id = id;
+      for (var i = 0; i < alarms.length; i++) if (alarms[i].id === id) body.enabled = alarms[i].enabled;
+    }
+    post('/api/alarms', body).then(function (r) {
+      showToast(r.message || 'Alarm saved', 'ok');
+      closeAlarmForm();
+      loadAlarms();
+      refreshStatus();
+    }).catch(function (e) { showToast(e.message || 'Could not save alarm', 'err'); });
+  });
+
   // ---------- boot ----------
   loadExpressions();
+  loadAlarms();
   refreshStatus();
   pollScanTimer();
   function pollScanTimer() {
@@ -1057,8 +1552,12 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     }).catch(function () {});
   }
   setInterval(function () { if (!document.hidden) refreshStatus(); }, 2000);
-  // repaint the preview between polls so twinkles / bob stay smooth
-  setInterval(function () { if (!document.hidden && statusData) drawOled(statusData); }, 120);
+  // repaint the preview and tick the countdown between polls
+  setInterval(function () {
+    if (document.hidden || !statusData) return;
+    drawOled(statusData);
+    updateTimerCard();
+  }, 120);
 })();
 </script>
 </body>

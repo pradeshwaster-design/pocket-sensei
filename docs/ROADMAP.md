@@ -150,3 +150,7 @@ mood/bond/circadian persistence in NVS; night mode; special-date & weather react
 ### Phase 3 — Cheap add-ons
 Passive buzzer first, then MPU6050, then LED mood light / extra touch pads / LDR;
 optional battery, mic, servos/wheels later.
+
+## Completed releases
+
+- 0.4.0 Focus timer and alarms.

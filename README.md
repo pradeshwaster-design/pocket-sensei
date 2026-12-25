@@ -29,6 +29,10 @@ A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, WiF
 - **Background network worker + non-blocking I/O** — HTTPS weather fetches and WiFi scans run in their own FreeRTOS task, logs go through a ring buffer + writer task, and the loop tracks its worst gap (`loopMaxGap`), so the face, touch handling and web server never stall on TLS, scans or a closed serial console
 - **3D-printed enclosure** — body, feet, hands and touch-sensor holder STLs included
 
+## Release features
+
+Focus timer and daily alarms. See [docs/FOCUS.md](docs/FOCUS.md).
+
 ## Hardware
 
 | Part | Details |

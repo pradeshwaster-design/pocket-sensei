@@ -7,6 +7,7 @@ idf_component_register(
   SRCS "app_main.cpp"
        "${POCKET_SENSEI_SRC}/main.cpp"
        "${POCKET_SENSEI_SRC}/face.cpp"
+       "${POCKET_SENSEI_SRC}/focus.cpp"
        "${POCKET_SENSEI_SRC}/net_worker.cpp"
        "${POCKET_SENSEI_SRC}/serial_out.cpp"
   INCLUDE_DIRS "."
@@ -15,7 +16,7 @@ idf_component_register(
   # WiFi.h pulls in esp_wifi.h and network_provisioning/manager.h; arduino-esp32
   # keeps those components in its private requirements, so they are not passed
   # through to components that include WiFi.h.
-  PRIV_REQUIRES u8g2 bblanchon__arduinojson esp_wifi espressif__network_provisioning
+  PRIV_REQUIRES u8g2 bblanchon__arduinojson esp_wifi nvs_flash espressif__network_provisioning
 )
 
 # ESPHUB_APP selects the EspHub code paths in the shared sources.

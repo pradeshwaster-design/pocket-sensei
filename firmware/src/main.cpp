@@ -1,5 +1,5 @@
 // =====================================================
-// Pocket Sensei - firmware 0.2.0
+// Pocket Sensei - firmware 0.4.0
 // ESP32-C3 desk companion
 //
 // Hardware:
@@ -32,6 +32,13 @@
 //   - Non-blocking serial output (serial_out.h/.cpp): logs go through a ring
 //     buffer + writer task, so a closed/unread USB console can never stall
 //     the face, touch handling or web server
+//
+// Phase 2 Milestone 2 (0.4.0):
+//   - FocusEngine (focus.cpp): Pomodoro work/short/long break cycles + single
+//     countdown timer on the OLED, touch controls on the timer screen (tap
+//     start/pause, double-tap skip, long-press reset), ring screen with
+//     dismiss; up to 4 daily alarms (time, label, weekday mask, snooze)
+//   - Custom durations + alarms saved in NVS; REST API and dashboard card
 // =====================================================
 
 #include <Arduino.h>
@@ -57,6 +64,7 @@
 #include "secrets.h"
 #endif
 #include "face.h"
+#include "focus.h"
 #include "net_worker.h"
 #include "serial_out.h"
 #include "web_ui.h"
@@ -80,6 +88,7 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(
 // =====================================
 const unsigned long FRAME_MS_FACE      = 40;     // 25 fps
 const unsigned long FRAME_MS_INFO      = 250;
+const unsigned long FRAME_MS_TIMER     = 150;    // countdown + ring pulse
 const unsigned long FRAME_MS_NIGHT     = 150;
 const unsigned long LONG_PRESS_MS      = 700;    // hold this long -> begin hold soothing (cute)
 const unsigned long HOLD_SLEEP_MS      = 10000;  // double tap + hold third press this long -> sleep
@@ -106,7 +115,7 @@ const int BRIGHT_NIGHT  = 90;
 
 // Phase 2: web dashboard, mDNS and WiFi setup portal
 #ifndef POCKET_SENSEI_VERSION
-#define POCKET_SENSEI_VERSION "0.2.0"   // EspHub build passes its version.txt value
+#define POCKET_SENSEI_VERSION "0.6.0"   // EspHub build passes its version.txt value
 #endif
 const char* const FW_VERSION = POCKET_SENSEI_VERSION;
 const char* const MDNS_HOST = "pocket-sensei";              // http://pocket-sensei.local/
@@ -118,7 +127,7 @@ const uint8_t SCAN_LIST_MAX = 12;
 // =====================================
 // STATE
 // =====================================
-enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1 };
+enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1, SCREEN_TIMER = 2 };
 
 ScreenMode screenMode = SCREEN_FACE;
 bool sleeping = false;
@@ -159,9 +168,17 @@ uint32_t liveEndAt = 0;
 bool sleepCandidate = false;   // third press is down inside the double-tap window
 bool sleepArmed = false;       // held past SLEEP_ARM_MS, showing SLEEPY + countdown
 int sleepArmLoggedSec = -1;    // last whole second announced during the armed hold
-
 // hold-duration soothing level (1 cute .. 4 euphoric), kept for the linger log
 int holdSoothingLevel = 0;
+
+// focus timer screen touch state: tap = start/pause, double-tap = skip
+// (Pomodoro), long-press = reset. Kept separate from the face gesture engine.
+bool focusTapPending = false;
+int focusTapCount = 0;
+uint32_t focusTapLastAt = 0, focusTapResolveAt = 0;
+bool focusHoldFired = false;
+bool focusWasAlarmRinging = false;
+bool focusWasFocusRing = false;
 
 // ===== touch interrupt + ISR -> loop event ring (single core) =====
 void IRAM_ATTR touchISR() {
@@ -231,6 +248,19 @@ void handleResolvedTaps(int n);
 void flushPendingTaps();
 void triggerLongPress(uint32_t ts);
 void endLiveMode(bool logIt);
+
+// focus/timer touch + screen helpers (defined below the gesture engine)
+bool focusTouchContext();
+void focusClearTapState();
+void focusClearInputState();
+void focusHandleSingleTap(uint32_t ts);
+void focusHandleDoubleTap(uint32_t ts);
+void focusHandleTripleTap(uint32_t ts);
+void focusHandleLongPress(uint32_t ts);
+void flushFocusTap(uint32_t now);
+void focusWakeForUi(unsigned long now);
+void focusShowTimerScreen(unsigned long now);
+void focusReturnFaceScreen(unsigned long now);
 
 // animation
 Expression pose = EXPR_SMILE;
@@ -306,7 +336,7 @@ char scanError[48] = "";
 
 // time cache
 bool timeValid = false;
-int curHour = -1, curWday = -1, curMon = -1, curMday = -1;
+int curHour = -1, curMinute = -1, curWday = -1, curMon = -1, curMday = -1;
 String clockStr = "--:--";
 String dateStr = "--/--/----";
 unsigned long lastTimeRefresh = 0;
@@ -333,6 +363,8 @@ void setupWebServer();
 void ensureWebServerStarted();
 void printWebInfo();
 void printHeapInfo();
+bool parseLongStrict(const String& sIn, long& out);
+void fillTimerJson(JsonObject o, unsigned long t);
 
 // =====================================
 // SMALL HELPERS
@@ -431,6 +463,7 @@ void refreshTimeCache() {
     applyOfflineDecay();
   }
   curHour = t.tm_hour;
+  curMinute = t.tm_min;
   curWday = t.tm_wday;
   curMon = t.tm_mon;
   curMday = t.tm_mday;
@@ -593,6 +626,7 @@ void enterSleep(const char* reason) {
   longPressFired = false;
   tapPending = false;
   tapCount = 0;
+  focusClearTapState();
   reactionUntil = 0;
   holdUntil = 0;
   nightScreen = false;
@@ -618,6 +652,7 @@ void wakeUp() {
   sleepArmed = false;
   sleepArmLoggedSec = -1;
   holdSoothingLevel = 0;
+  focusClearTapState();
   blinkPhase = 0;
   hasPending = false;
   pose = EXPR_WAKING;
@@ -858,6 +893,7 @@ void showExpression(Expression e, const char* source) {
   longPressFired = false;
   tapPending = false;
   tapCount = 0;
+  focusClearTapState();
   requestPose(e);
   Log.printf("Expression: %s (%d/%d) [%s]\n",
                 expressionName(e), (int)e, (int)EXPR_COUNT, source);
@@ -893,6 +929,7 @@ void resumeAuto() {
   longPressFired = false;
   tapPending = false;
   tapCount = 0;
+  focusClearTapState();
   nextIdleAt = now + 600;
   nextSaccadeAt = now + 800;
   requestPose(EXPR_SMILE);
@@ -1118,6 +1155,7 @@ void handleResolvedTaps(int n) {
     enterLiveMode(kind, n, avgGap);
     return;
   }
+
   saveState();
 }
 
@@ -1131,12 +1169,14 @@ void flushPendingTaps() {
 
 void onTouchPress(uint32_t ts) {
   // a previous tap sequence that timed out before this press resolves first
-  if (tapPending && !touchDown && (int32_t)(ts - tapResolveAt) > 0) flushPendingTaps();
+  if (!focusTouchContext() && tapPending && !touchDown && (int32_t)(ts - tapResolveAt) > 0)
+    flushPendingTaps();
 
   touchDown = true;
   touchDownAt = ts;
   gestureConsumed = false;
   longPressFired = false;
+  focusHoldFired = false;
   sleepCandidate = false;
   sleepArmed = false;
   sleepArmLoggedSec = -1;
@@ -1157,6 +1197,12 @@ void onTouchPress(uint32_t ts) {
     return;
   }
 
+  // Timer screen / ringing screens use their own tap state machine.
+  if (focusTouchContext()) {
+    if (focusTapPending && (int32_t)(ts - focusTapResolveAt) > 0) flushFocusTap(ts);
+    return;
+  }
+
   // double tap + immediate third press: holding that third press 10 s sleeps.
   // A quick release (< SLEEP_ARM_MS) still counts as the third tap of a triple tap.
   if (tapPending && tapCount == 2 && (int32_t)(ts - tapResolveAt) <= 0) {
@@ -1173,6 +1219,39 @@ void onTouchRelease(uint32_t ts) {
   if (gestureConsumed) {
     gestureConsumed = false;
     return;                      // consumed by wake / night exit
+  }
+
+  // long press already handled on the timer / ring screen: swallow the release
+  if (focusHoldFired) {
+    focusHoldFired = false;
+    return;
+  }
+
+  // --- timer screen / ringing screens: tap, double-tap, hold ---
+  if (focusTouchContext()) {
+    if (duration >= LONG_PRESS_MS) {
+      focusTapPending = false;
+      focusTapCount = 0;
+      focusHandleLongPress(ts);
+      lastActivity = ts;
+      return;
+    }
+    if (focusTapPending && (int32_t)(ts - focusTapResolveAt) > 0) flushFocusTap(ts);
+    if (!focusTapPending) {
+      focusTapPending = true;
+      focusTapCount = 0;
+    }
+    focusTapCount++;
+    focusTapLastAt = ts;
+    if (focusTapCount >= 3) {
+      focusTapPending = false;
+      focusTapCount = 0;
+      focusHandleTripleTap(ts);
+    } else {
+      focusTapResolveAt = ts + (focusTapCount == 1 ? TAP_FIRST_GAP_MS : TAP_GAP_MS);
+    }
+    lastActivity = ts;
+    return;
   }
 
   // --- third press after a double tap: quick release = triple, hold = sleep ---
@@ -1269,6 +1348,17 @@ void serviceTouchHolds(unsigned long now) {
   if (!touchDown || gestureConsumed || sleeping) return;
   unsigned long held = now - touchDownAt;
 
+  // timer / ring screens: holding for LONG_PRESS_MS resets (or snoozes an alarm)
+  if (focusTouchContext()) {
+    if (held >= LONG_PRESS_MS && !focusHoldFired) {
+      focusHoldFired = true;
+      focusTapPending = false;
+      focusTapCount = 0;
+      focusHandleLongPress((uint32_t)now);
+    }
+    return;
+  }
+
   // third press after a double tap: arm SLEEPY after 350 ms, sleep at 10 s
   if (sleepCandidate) {
     if (held >= HOLD_SLEEP_MS) {
@@ -1349,6 +1439,226 @@ void handleTouch() {
   if (tapPending && !touchDown && (int32_t)(now - tapResolveAt) >= 0) {
     flushPendingTaps();
   }
+
+  // resolve a pending focus-screen single tap after a short silence
+  if (focusTapPending && !touchDown && (int32_t)(now - focusTapResolveAt) >= 0) {
+    flushFocusTap((uint32_t)now);
+  }
+}
+
+// =====================================
+// FOCUS / TIMER INTEGRATION (screen, touch actions, ring tick)
+// =====================================
+bool focusTouchContext() {
+  return focusAlarmRinging() || focusRingActive() || screenMode == SCREEN_TIMER;
+}
+
+void focusClearTapState() {
+  focusTapPending = false;
+  focusTapCount = 0;
+  focusTapLastAt = 0;
+  focusTapResolveAt = 0;
+  focusHoldFired = false;
+}
+
+void focusClearInputState() {
+  focusClearTapState();
+  tapPending = false;
+  tapCount = 0;
+}
+
+void focusWakeForUi(unsigned long now) {
+  if (sleeping) {
+    wakeUp();
+    Log.println("Focus: woke OLED for timer");
+  }
+  if (nightScreen || nightForced) exitNightScreen();
+  lastActivity = now;
+}
+
+void focusShowTimerScreen(unsigned long now) {
+  focusWakeForUi(now);
+  if (screenMode != SCREEN_TIMER) {
+    screenMode = SCREEN_TIMER;
+    Log.println("Focus: timer screen shown");
+  }
+  lastActivity = now;
+  lastFrame = 0;   // redraw immediately on the next loop pass
+}
+
+void focusReturnFaceScreen(unsigned long now) {
+  if (screenMode != SCREEN_TIMER) return;
+  focusWakeForUi(now);
+  screenMode = SCREEN_FACE;
+  focusClearInputState();
+  lastActivity = now;
+  lastFrame = 0;
+  Log.println("Focus: back to face");
+}
+
+bool focusUiStart(FocusKind kind, uint16_t minutes, unsigned long now) {
+  if (!focusStart(kind, minutes, now)) return false;
+  focusShowTimerScreen(now);
+  return true;
+}
+
+// Dismiss whatever ring is active (alarm has priority over the focus ring).
+// After a focus ring, the timer screen stays up showing the next phase ready;
+// after an alarm the screen that was underneath comes back.
+bool focusUiDismiss(unsigned long now, bool* wasAlarm = nullptr) {
+  bool alarm = focusAlarmRinging();
+  bool ok = focusDismissActiveRing(now, &alarm);
+  if (!ok) return false;
+  if (wasAlarm) *wasAlarm = alarm;
+  if (!alarm) screenMode = SCREEN_TIMER;
+  focusWakeForUi(now);
+  lastFrame = 0;
+  return true;
+}
+
+bool focusUiToggle(unsigned long now) {
+  if (focusAlarmRinging() || focusRingActive()) return focusUiDismiss(now);
+  bool wasIdle = !focusIsActive();
+  if (!focusToggle(now)) return false;
+  if (wasIdle || screenMode == SCREEN_TIMER) focusShowTimerScreen(now);
+  else lastFrame = 0;
+  return true;
+}
+
+bool focusUiReset(unsigned long now) {
+  focusReset(now);
+  if (screenMode == SCREEN_TIMER) focusReturnFaceScreen(now);
+  return true;
+}
+
+// shared by single/double tap on a ringing screen
+static void focusRingDismissTap(unsigned long now) {
+  if (focusAlarmRinging()) {
+    focusDismissAlarm(now);
+    setLastGesture("alarm-dismiss");
+  } else {
+    focusDismissFocusRing(now);
+    screenMode = SCREEN_TIMER;
+    setLastGesture("timer-dismiss");
+  }
+  focusWakeForUi(now);
+  lastFrame = 0;
+}
+
+void focusHandleSingleTap(uint32_t ts) {
+  unsigned long now = (unsigned long)ts;
+  touches += 1;
+  stateDirty = true;
+  lastActivity = now;
+  if (focusAlarmRinging() || focusRingActive()) {
+    focusRingDismissTap(now);
+    return;
+  }
+  FocusSnapshot snap;
+  focusSnapshot(now, snap);
+  if (snap.status == FOCUS_RUNNING) {
+    focusPause(now);
+    setLastGesture("timer-pause");
+  } else if (snap.status == FOCUS_PAUSED) {
+    focusResume(now);
+    setLastGesture("timer-resume");
+  } else {
+    focusStart(snap.kind, 0, now);
+    setLastGesture("timer-start");
+  }
+  screenMode = SCREEN_TIMER;
+  lastFrame = 0;
+}
+
+void focusHandleDoubleTap(uint32_t ts) {
+  unsigned long now = (unsigned long)ts;
+  touches += 1;
+  stateDirty = true;
+  lastActivity = now;
+  if (focusAlarmRinging() || focusRingActive()) {
+    focusRingDismissTap(now);
+    return;
+  }
+  if (!focusSkip(now)) {
+    setLastGesture("timer-skip-ignored");
+    Log.println("Focus: skip ignored (only during a Pomodoro focus/break phase)");
+    return;
+  }
+  setLastGesture("timer-skip");
+  lastFrame = 0;
+}
+
+void focusHandleTripleTap(uint32_t ts) {
+  unsigned long now = (unsigned long)ts;
+  touches += 1;
+  stateDirty = true;
+  if (focusAlarmRinging() || focusRingActive()) {
+    focusRingDismissTap(now);
+    return;
+  }
+  focusReturnFaceScreen(now);
+  setLastGesture("timer-hide");
+}
+
+void focusHandleLongPress(uint32_t ts) {
+  unsigned long now = (unsigned long)ts;
+  touches += 1;
+  stateDirty = true;
+  lastActivity = now;
+  if (focusAlarmRinging()) {
+    if (focusSnoozeAlarm(now)) setLastGesture("alarm-snooze");
+    lastFrame = 0;
+    return;
+  }
+  focusReset(now);
+  setLastGesture("timer-reset");
+  if (screenMode == SCREEN_TIMER) focusReturnFaceScreen(now);
+  else lastFrame = 0;
+}
+
+void flushFocusTap(uint32_t now) {
+  if (!focusTapPending) return;
+  int count = focusTapCount;
+  focusTapPending = false;
+  focusTapCount = 0;
+  if (count == 1) focusHandleSingleTap(now);
+  else if (count == 2) focusHandleDoubleTap(now);
+}
+
+// Runs every loop: phase countdown, ring start/timeout, snooze and daily alarms.
+// Rising ring edges wake the OLED, force the timer/ring display and keep the
+// device awake while a ring is sounding.
+void serviceFocus(unsigned long now) {
+  bool prevAlarm = focusWasAlarmRinging;
+  bool prevRing = focusWasFocusRing;
+  time_t ep = time(nullptr);
+  uint32_t epoch = (ep > 1700000000) ? (uint32_t)ep : 0u;
+  focusTick(now, timeValid, epoch, curHour, curMinute, curWday);
+  bool alarm = focusAlarmRinging();
+  bool ring = focusRingActive();
+
+  if ((alarm && !prevAlarm) || (ring && !prevRing)) {
+    focusWakeForUi(now);
+    // A focus ring shows the timer screen; an alarm ring overlays whatever
+    // screen was underneath (face / info / timer) and reveals it again later.
+    if (ring && !alarm) screenMode = SCREEN_TIMER;
+    focusClearTapState();
+    setLastGesture(alarm ? "alarm-ring" : "timer-ring");
+    lastFrame = 0;
+  }
+  if (alarm || ring) lastActivity = now;
+  if (prevAlarm && !alarm) {
+    lastActivity = now;
+    lastFrame = 0;
+  }
+  if (prevRing && !ring) {
+    // ring dismissed or timed out: the timer screen shows the next phase ready
+    if (!alarm && screenMode != SCREEN_TIMER && focusIsActive()) screenMode = SCREEN_TIMER;
+    lastActivity = now;
+    lastFrame = 0;
+  }
+  focusWasAlarmRinging = alarm;
+  focusWasFocusRing = ring;
 }
 
 // =====================================
@@ -1373,6 +1683,10 @@ void printTouchDebug() {
   Log.printf("touch: live=%s x%d lvl=%d sleepCand=%d sleepArmed=%d sootheLvl=%d\n",
                 liveMode == LIVE_RAPID ? "rapid" : (liveMode == LIVE_CALM ? "calm" : "none"),
                 liveTaps, liveLevel, sleepCandidate ? 1 : 0, sleepArmed ? 1 : 0, holdSoothingLevel);
+  Log.printf("touch: timer screen=%d ringing=%d focusCtx=%d focusTapPending=%d focusTapCount=%d focusHoldFired=%d\n",
+                screenMode == SCREEN_TIMER ? 1 : 0, (focusAlarmRinging() || focusRingActive()) ? 1 : 0,
+                focusTouchContext() ? 1 : 0, focusTapPending ? 1 : 0, focusTapCount,
+                focusHoldFired ? 1 : 0);
 }
 
 // queue synthetic press/release edges into the same ring the ISR uses
@@ -1407,6 +1721,7 @@ int runSimGesture(const String& argRaw, String* reasonOut = nullptr) {
     return 0;
   }
   if (tapPending) flushPendingTaps();
+  if (focusTapPending) { focusTapPending = false; focusTapCount = 0; }
   endLiveMode(false);
   if (sleeping) {
     wakeUp();
@@ -1416,7 +1731,9 @@ int runSimGesture(const String& argRaw, String* reasonOut = nullptr) {
     exitNightScreen();
     Log.println("Sim: exited night mode first");
   }
-  screenMode = SCREEN_FACE;
+  // On the timer screen or a ringing screen the simulated taps drive the
+  // focus controls instead of the face gestures, so keep the screen as it is.
+  if (!focusTouchContext()) screenMode = SCREEN_FACE;
   if (arg == "tap") {
     scheduleSimTaps(1, 0);
   } else if (arg == "double") {
@@ -1556,6 +1873,218 @@ void resetProgress() {
   Log.println("Reset: mood=70 bond=5 touches=0");
 }
 
+// =====================================
+// FOCUS / ALARM CLI
+// =====================================
+static int splitTokens(const String& s, String* out, int maxTok) {
+  int n = 0, start = 0;
+  while (start < (int)s.length() && n < maxTok) {
+    int sp = s.indexOf(' ', start);
+    String tok = (sp < 0) ? s.substring(start) : s.substring(start, sp);
+    tok.trim();
+    if (tok.length() > 0) out[n++] = tok;
+    if (sp < 0) break;
+    start = sp + 1;
+  }
+  return n;
+}
+
+static const char* timerScreenName() {
+  if (focusAlarmRinging()) return "ALARM";
+  if (nightScreen) return "NIGHT";
+  if (screenMode == SCREEN_TIMER || focusRingActive()) return "TIMER";
+  return screenMode == SCREEN_INFO ? "INFO" : "FACE";
+}
+
+void printTimerStatus() {
+  unsigned long now = millis();
+  FocusSnapshot s;
+  focusSnapshot(now, s);
+  char rem[12], tot[12], next[12];
+  focusFormatMs(s.remainingMs, rem, sizeof(rem));
+  focusFormatMs(s.totalMs, tot, sizeof(tot));
+  focusFormatMs(s.nextTotalMs, next, sizeof(next));
+  const FocusSettings& cfg = focusSettings();
+  Log.printf("timer: %s/%s %s %s left of %s (round %u/%u, completed %u)\n",
+                focusKindName(s.kind), focusPhaseName(s.phase), focusStatusName(s.status),
+                rem, tot, (unsigned)s.round, (unsigned)s.rounds, (unsigned)s.completedWork);
+  Log.printf("timer: next=%s %s | ringSecLeft=%lu | alarmRinging=%d snoozed=%d id=%d \"%s\" %s | screen=%s\n",
+                s.nextPhaseLabel, next, (unsigned long)s.ringSecLeft,
+                s.alarmRinging ? 1 : 0, s.alarmSnoozed ? 1 : 0, (int)s.alarmId,
+                s.alarmLabel, s.alarmTime, timerScreenName());
+  Log.printf("timer: settings work=%u short=%u long=%u rounds=%u timer=%u\n",
+                (unsigned)cfg.workMin, (unsigned)cfg.shortBreakMin, (unsigned)cfg.longBreakMin,
+                (unsigned)cfg.roundsBeforeLong, (unsigned)cfg.timerMin);
+}
+
+void runTimerCli(const String& arg) {
+  String tok[8];
+  int n = splitTokens(arg, tok, 8);
+  String sub = (n > 0) ? tok[0] : String("status");
+  unsigned long now = millis();
+
+  if (sub == "status") {
+    printTimerStatus();
+  } else if (sub == "start") {
+    FocusKind kind = FOCUS_KIND_POMODORO;
+    int minutes = 0;
+    bool haveMin = false;
+    int i = 1;
+    if (i < n) {
+      if (tok[i] == "pomodoro" || tok[i] == "focus") { kind = FOCUS_KIND_POMODORO; i++; }
+      else if (tok[i] == "timer") { kind = FOCUS_KIND_TIMER; i++; }
+    }
+    if (i < n) {
+      long v;
+      if (!parseLongStrict(tok[i], v)) {
+        Log.println("Usage: timer start [pomodoro|timer] [minutes 1-180]");
+        return;
+      }
+      minutes = (int)v;
+      haveMin = true;
+      i++;
+      if (i == 2) kind = FOCUS_KIND_TIMER;   // 'timer start 5' = 5-minute countdown
+    }
+    if (kind == FOCUS_KIND_TIMER && haveMin) {
+      if (minutes < 1 || minutes > 180 || !focusUiStart(kind, (uint16_t)minutes, now)) {
+        Log.println("Timer: minutes must be 1-180");
+        return;
+      }
+    } else if (haveMin) {
+      Log.println("Timer: minutes are only used with the 'timer' mode (timer start timer <minutes>)");
+      return;
+    } else if (!focusUiStart(kind, 0, now)) {
+      Log.println("Timer: could not start");
+      return;
+    }
+    printTimerStatus();
+  } else if (sub == "pause") {
+    if (!focusPause(now)) Log.println("Timer: not running");
+    else if (screenMode == SCREEN_TIMER) lastFrame = 0;
+    printTimerStatus();
+  } else if (sub == "resume") {
+    if (!focusResume(now)) Log.println("Timer: not paused");
+    else if (screenMode == SCREEN_TIMER) lastFrame = 0;
+    printTimerStatus();
+  } else if (sub == "toggle") {
+    if (!focusUiToggle(now)) Log.println("Timer: could not toggle");
+    printTimerStatus();
+  } else if (sub == "reset") {
+    focusUiReset(now);
+    printTimerStatus();
+  } else if (sub == "skip") {
+    if (!focusSkip(now)) Log.println("Timer: skip ignored (only during a Pomodoro phase)");
+    else lastFrame = 0;
+    printTimerStatus();
+  } else if (sub == "dismiss") {
+    bool wasAlarm = false;
+    if (!focusUiDismiss(now, &wasAlarm)) Log.println("Timer: nothing is ringing");
+    printTimerStatus();
+  } else if (sub == "snooze") {
+    if (!focusSnoozeAlarm(now)) Log.println("Timer: no alarm is ringing");
+    printTimerStatus();
+  } else if (sub == "show") {
+    focusShowTimerScreen(now);
+    printTimerStatus();
+  } else if (sub == "hide") {
+    if (focusAlarmRinging() || focusRingActive()) Log.println("Timer: dismiss the ring first");
+    else focusReturnFaceScreen(now);
+    printTimerStatus();
+  } else if (sub == "set") {
+    long vals[5] = { -1, -1, -1, -1, -1 };
+    if (n < 5) {
+      Log.println("Usage: timer set <workMin> <shortBreakMin> <longBreakMin> <rounds> [timerMin]");
+      return;
+    }
+    for (int k = 1; k < n && k <= 5; k++) {
+      if (!parseLongStrict(tok[k], vals[k - 1]) || vals[k - 1] < 1 || vals[k - 1] > 180) {
+        Log.printf("Timer: '%s' must be an integer from 1 to 180\n", tok[k].c_str());
+        return;
+      }
+    }
+    char err[96];
+    if (!focusUpdateConfig((int)vals[0], (int)vals[1], (int)vals[2], (int)vals[3], (int)vals[4], err, sizeof(err))) {
+      Log.printf("Timer: %s\n", err);
+      return;
+    }
+    printTimerStatus();
+  } else {
+    Log.println("Usage: timer [status|start [pomodoro|timer] [minutes]|pause|resume|toggle|reset|skip|dismiss|snooze|show|hide|set W S L R [T]]");
+  }
+}
+
+void runAlarmCli(const String& arg) {
+  String tok[10];
+  int n = splitTokens(arg, tok, 10);
+  String sub = (n > 0) ? tok[0] : String("list");
+  unsigned long now = millis();
+
+  if (sub == "list" || sub == "status") {
+    const FocusAlarm* a = focusAlarms();
+    int count = 0;
+    for (int i = 0; i < FOCUS_MAX_ALARMS; i++) {
+      if (!a[i].used) continue;
+      char tm[8], days[48];
+      focusFormatAlarmTime(a[i], tm, sizeof(tm));
+      focusFormatDays(a[i].daysMask, days, sizeof(days));
+      Log.printf("alarm #%d: %s %s \"%s\" [%s]\n", i + 1, tm, days,
+                    a[i].label[0] ? a[i].label : "-", a[i].enabled ? "on" : "off");
+      count++;
+    }
+    Log.printf("alarms: %d/%u used%s\n", count, (unsigned)FOCUS_MAX_ALARMS,
+                  focusAlarmRinging() ? " (RINGING)" : "");
+    if (count == 0) Log.println("alarm: none saved (add: alarm add HH:MM days [label])");
+  } else if (sub == "add") {
+    if (n < 3) {
+      Log.println("Usage: alarm add HH:MM <daily|weekdays|weekends|sun,mon,...> [label]");
+      return;
+    }
+    int colon = tok[1].indexOf(':');
+    long hh = -1, mm = -1;
+    if (colon <= 0 || colon >= (int)tok[1].length() - 1 ||
+        !parseLongStrict(tok[1].substring(0, colon), hh) ||
+        !parseLongStrict(tok[1].substring(colon + 1), mm) ||
+        hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+      Log.println("Alarm: time must be HH:MM (24-hour, 00:00-23:59)");
+      return;
+    }
+    uint8_t mask = 0;
+    if (!focusParseDays(tok[2].c_str(), mask)) {
+      Log.println("Alarm: days must be daily, weekdays, weekends or sun,mon,tue,wed,thu,fri,sat");
+      return;
+    }
+    String label;
+    for (int k = 3; k < n; k++) {
+      if (label.length()) label += " ";
+      label += tok[k];
+      if (label.length() > 16) break;
+    }
+    char err[96];
+    int id = focusAlarmUpsert(0, (uint8_t)hh, (uint8_t)mm, mask, label.c_str(), true, err, sizeof(err));
+    if (id < 0) Log.printf("Alarm: %s\n", err);
+    else Log.printf("alarm: #%d saved\n", id);
+  } else {
+    long idv = 0;
+    if (n < 2 || !parseLongStrict(tok[1], idv) || idv < 1 || idv > FOCUS_MAX_ALARMS) {
+      Log.println("Usage: alarm [list|add HH:MM days [label]|del <id>|on <id>|off <id>|enable <id>|disable <id>|test <id>]");
+      return;
+    }
+    int id = (int)idv;
+    if (sub == "del" || sub == "delete" || sub == "rm") {
+      if (!focusAlarmDelete(id)) Log.printf("Alarm: #%d not found\n", id);
+    } else if (sub == "on" || sub == "enable") {
+      if (!focusAlarmSetEnabled(id, true)) Log.printf("Alarm: #%d not found\n", id);
+    } else if (sub == "off" || sub == "disable") {
+      if (!focusAlarmSetEnabled(id, false)) Log.printf("Alarm: #%d not found\n", id);
+      else if (screenMode == SCREEN_TIMER) lastFrame = 0;
+    } else if (sub == "test") {
+      if (!focusAlarmTest(id, now)) Log.printf("Alarm: #%d not found\n", id);
+    } else {
+      Log.println("Usage: alarm [list|add HH:MM days [label]|del <id>|on <id>|off <id>|enable <id>|disable <id>|test <id>]");
+    }
+  }
+}
+
 void printHelp() {
   Log.println();
   Log.println("Pocket Sensei Phase 1 - serial commands:");
@@ -1580,6 +2109,14 @@ void printHelp() {
   Log.println("  icon <clear|cloudy|rain|snow|storm|fog|off>  weather reaction demo");
   Log.println("  night on | night off        force night screen on/off");
   Log.println("  sleep | wake                force OLED sleep / wake");
+  Log.println("  timer [status]              focus timer state, next phase and settings");
+  Log.println("  timer start [pomodoro|timer] [minutes]  start a Pomodoro cycle or countdown");
+  Log.println("  timer pause|resume|toggle|reset|skip|show  timer controls (skip = Pomodoro only)");
+  Log.println("  timer dismiss|snooze        dismiss a ring / snooze the ringing alarm 5 min");
+  Log.println("  timer set <work> <short> <long> <rounds> [timerMin]  custom durations");
+  Log.println("  alarm [list]                list saved daily alarms");
+  Log.println("  alarm add HH:MM <daily|weekdays|weekends|sun,mon,...> [label]");
+  Log.println("  alarm del|on|off|test <id>  delete / enable / disable / ring an alarm now");
   Log.println("  reset                       reset mood=70 bond=5 touches=0");
   Log.println("  web                         web dashboard URL, mDNS and portal status");
   Log.println("  portal [on|off]             open/close WiFi setup portal (AP: Pocket-Sensei-Setup)");
@@ -1611,7 +2148,7 @@ static const char* credsSourceName() {
 
 void printInfo() {
   unsigned long now = millis();
-  const char* scr = nightScreen ? "NIGHT" : (screenMode == SCREEN_INFO ? "INFO" : "FACE");
+  const char* scr = timerScreenName();
   Log.printf("info: screen=%s sleeping=%d nightForced=%d idle=%lu s\n",
                 scr, sleeping ? 1 : 0, nightForced ? 1 : 0, (now - lastActivity) / 1000UL);
   Log.printf("info: pose=%s target=%s blink=%d gaze=%d,%d\n",
@@ -1634,6 +2171,14 @@ void printInfo() {
   Log.printf("info: live=%s x%d lvl=%d sleepCand=%d sleepArmed=%d sootheLvl=%d\n",
                 liveMode == LIVE_RAPID ? "rapid" : (liveMode == LIVE_CALM ? "calm" : "none"),
                 liveTaps, liveLevel, sleepCandidate ? 1 : 0, sleepArmed ? 1 : 0, holdSoothingLevel);
+  FocusSnapshot ts;
+  focusSnapshot(now, ts);
+  char rem[12];
+  focusFormatMs(ts.remainingMs, rem, sizeof(rem));
+  Log.printf("info: timer=%s/%s %s left=%s round=%u/%u ringSecLeft=%lu alarmRinging=%d\n",
+                focusKindName(ts.kind), focusPhaseName(ts.phase), focusStatusName(ts.status),
+                rem, (unsigned)ts.round, (unsigned)ts.rounds,
+                (unsigned long)ts.ringSecLeft, ts.alarmRinging ? 1 : 0);
   Log.printf("info: web=%d mdns=%d portal=%d portalAuto=%d portalTrying=%d creds=%s heap=%lu loopMaxGap=%lu\n",
                 webServerStarted ? 1 : 0, mdnsStarted ? 1 : 0, portalActive ? 1 : 0,
                 portalAutoOpened ? 1 : 0, portalTrying ? 1 : 0,
@@ -1715,6 +2260,10 @@ void processCommand(String line) {
     printTouchDebug();
   } else if (cmd == "sim") {
     runSimGesture(arg);
+  } else if (cmd == "timer") {
+    runTimerCli(arg);
+  } else if (cmd == "alarm") {
+    runAlarmCli(arg);
   } else if (cmd == "mood") {
     if (arg.length() == 0) { Log.println("Usage: mood <0-100>"); return; }
     setMoodValue(arg.toInt());
@@ -2327,7 +2876,12 @@ void buildStatusJson(JsonDocument& doc) {
   doc["eventForced"] = hasForcedEvent;
 
   JsonObject o = doc["oled"].to<JsonObject>();
-  o["screen"] = nightScreen ? "night" : (screenMode == SCREEN_INFO ? "info" : "face");
+  const char* screenName;
+  if (focusAlarmRinging()) screenName = "alarm";
+  else if (nightScreen) screenName = "night";
+  else if (screenMode == SCREEN_TIMER || focusRingActive()) screenName = "timer";
+  else screenName = (screenMode == SCREEN_INFO) ? "info" : "face";
+  o["screen"] = screenName;
   o["sleeping"] = sleeping;
   o["nightForced"] = nightForced;
   o["nightHour"] = isNightHour();
@@ -2397,6 +2951,9 @@ void buildStatusJson(JsonDocument& doc) {
     if (leftMs < 0) leftMs = 0;
   }
   p["trySecLeft"] = (leftMs + 999) / 1000;
+
+  JsonObject tm = doc["timer"].to<JsonObject>();
+  fillTimerJson(tm, t);
 
   JsonObject d = doc["diag"].to<JsonObject>();
   d["freeHeap"] = ESP.getFreeHeap();
@@ -2779,6 +3336,406 @@ void handleApiWifiConnect() {
   sendJsonDoc(out, 202);
 }
 
+// ----- focus timer / alarms -----
+void fillTimerJson(JsonObject o, unsigned long t) {
+  FocusSnapshot s;
+  focusSnapshot(t, s);
+  const FocusSettings& cfg = focusSettings();
+  char rem[12];
+  focusFormatMs(s.remainingMs, rem, sizeof(rem));
+  uint32_t remSec = (s.remainingMs + 999UL) / 1000UL;
+  uint32_t totSec = (s.totalMs + 999UL) / 1000UL;
+  o["kind"] = focusKindName(s.kind);
+  o["phase"] = focusPhaseName(s.phase);
+  o["status"] = focusStatusName(s.status);
+  o["phaseLabel"] = s.phaseLabel;
+  o["remainingMs"] = s.remainingMs;
+  o["totalMs"] = s.totalMs;
+  o["remainingSec"] = remSec;
+  o["totalSec"] = totSec;
+  o["remaining"] = rem;
+  o["round"] = (int)s.round;
+  o["rounds"] = (int)s.rounds;
+  o["completedWork"] = (int)s.completedWork;
+  o["focusRinging"] = (s.status == FOCUS_RINGING);
+  o["ringSecLeft"] = s.ringSecLeft;
+  o["nextPhase"] = focusPhaseName(s.nextPhase);
+  o["nextPhaseLabel"] = s.nextPhaseLabel;
+  o["nextMs"] = s.nextTotalMs;
+  o["alarmRinging"] = s.alarmRinging;
+  o["alarmSnoozed"] = s.alarmSnoozed;
+  o["alarmId"] = (int)s.alarmId;
+  o["alarmLabel"] = s.alarmLabel;
+  o["alarmTime"] = s.alarmTime;
+  o["workMin"] = (unsigned)cfg.workMin;
+  o["shortBreakMin"] = (unsigned)cfg.shortBreakMin;
+  o["longBreakMin"] = (unsigned)cfg.longBreakMin;
+  o["timerMin"] = (unsigned)cfg.timerMin;
+  o["active"] = focusIsActive();
+  o["touchContext"] = focusTouchContext();
+}
+
+void fillAlarmJson(JsonObject o, int id, const FocusAlarm& a) {
+  char tm[8], days[48];
+  focusFormatAlarmTime(a, tm, sizeof(tm));
+  focusFormatDays(a.daysMask, days, sizeof(days));
+  o["id"] = id;
+  o["hour"] = (int)a.hour;
+  o["minute"] = (int)a.minute;
+  o["time"] = tm;
+  o["label"] = a.label;
+  o["daysMask"] = (int)a.daysMask;
+  o["days"] = days;
+  o["enabled"] = a.enabled;
+}
+
+void handleApiTimerGet() {
+  JsonDocument out;
+  out["ok"] = true;
+  fillTimerJson(out["timer"].to<JsonObject>(), millis());
+  sendJsonDoc(out);
+}
+
+void handleApiTimerPost() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  String action = reqStr(obj, "action");
+  action.trim();
+  action.toLowerCase();
+  if (action.length() == 0) {
+    sendJsonError(400, "Missing action (start|pause|resume|toggle|reset|skip|dismiss|snooze|config|show|hide)");
+    return;
+  }
+  unsigned long now = millis();
+  String msg;
+
+  if (action == "start") {
+    String mode = reqStr(obj, "mode", "pomodoro");
+    mode.trim();
+    mode.toLowerCase();
+    FocusKind kind;
+    if (mode == "pomodoro" || mode == "focus") kind = FOCUS_KIND_POMODORO;
+    else if (mode == "timer" || mode == "countdown") kind = FOCUS_KIND_TIMER;
+    else {
+      sendJsonError(400, "mode must be 'pomodoro' or 'timer'");
+      return;
+    }
+    int minutes = 0;
+    if (reqHas(obj, "minutes")) {
+      bool ok = false;
+      long v = reqLong(obj, "minutes", 0, &ok);
+      if (!ok || v < 1 || v > 180) {
+        sendJsonError(400, "minutes must be an integer 1-180");
+        return;
+      }
+      if (kind == FOCUS_KIND_TIMER) minutes = (int)v;
+    }
+    if (!focusUiStart(kind, (uint16_t)minutes, now)) {
+      sendJsonError(400, "Could not start timer (minutes 1-180)");
+      return;
+    }
+    FocusSnapshot s;
+    focusSnapshot(now, s);
+    char total[12];
+    focusFormatMs(s.totalMs, total, sizeof(total));
+    msg = String(kind == FOCUS_KIND_TIMER ? "Timer started (" : "Pomodoro started (") + total + ")";
+  } else if (action == "pause") {
+    if (!focusPause(now)) {
+      sendJsonError(409, "Timer is not running");
+      return;
+    }
+    if (screenMode == SCREEN_TIMER) lastFrame = 0;
+    msg = "Timer paused";
+  } else if (action == "resume") {
+    if (!focusResume(now)) {
+      sendJsonError(409, "Timer is not paused");
+      return;
+    }
+    if (screenMode == SCREEN_TIMER) lastFrame = 0;
+    msg = "Timer resumed";
+  } else if (action == "toggle") {
+    if (!focusUiToggle(now)) {
+      sendJsonError(409, "Could not toggle timer in the current state");
+      return;
+    }
+    msg = "Timer toggled";
+  } else if (action == "reset") {
+    focusUiReset(now);
+    msg = "Timer reset";
+  } else if (action == "skip") {
+    if (!focusSkip(now)) {
+      sendJsonError(409, "Skip is only available during a Pomodoro phase");
+      return;
+    }
+    lastFrame = 0;
+    msg = "Phase skipped";
+  } else if (action == "dismiss") {
+    bool wasAlarm = false;
+    if (!focusUiDismiss(now, &wasAlarm)) {
+      sendJsonError(409, "Nothing is ringing");
+      return;
+    }
+    msg = wasAlarm ? "Alarm dismissed" : "Timer dismissed - next phase ready";
+  } else if (action == "snooze") {
+    if (!focusSnoozeAlarm(now)) {
+      sendJsonError(409, "No alarm is ringing");
+      return;
+    }
+    lastFrame = 0;
+    msg = "Alarm snoozed for 5 min";
+  } else if (action == "show") {
+    focusShowTimerScreen(now);
+    msg = "Timer screen shown";
+  } else if (action == "hide") {
+    if (focusAlarmRinging() || focusRingActive()) {
+      sendJsonError(409, "Dismiss the ring before showing the face");
+      return;
+    }
+    focusReturnFaceScreen(now);
+    msg = "Face screen shown";
+  } else if (action == "config") {
+    long v[5] = { -1, -1, -1, -1, -1 };
+    static const char* const keys[5] = { "workMin", "shortBreakMin", "longBreakMin", "rounds", "timerMin" };
+    for (int k = 0; k < 5; k++) {
+      if (!reqHas(obj, keys[k])) continue;
+      bool ok = false;
+      long x = reqLong(obj, keys[k], -1, &ok);
+      if (!ok || x < 1 || x > 180) {
+        String m = String(keys[k]) + " must be a positive integer within the setting's range";
+        sendJsonError(400, m.c_str());
+        return;
+      }
+      v[k] = x;
+    }
+    char err[96];
+    if (!focusUpdateConfig((int)v[0], (int)v[1], (int)v[2], (int)v[3], (int)v[4], err, sizeof(err))) {
+      sendJsonError(400, err);
+      return;
+    }
+    if (screenMode == SCREEN_TIMER) lastFrame = 0;
+    msg = "Settings saved";
+  } else {
+    sendJsonError(400, "Unknown action (start|pause|resume|toggle|reset|skip|dismiss|snooze|config|show|hide)");
+    return;
+  }
+
+  JsonDocument out;
+  out["ok"] = true;
+  out["action"] = action;
+  out["message"] = msg;
+  fillTimerJson(out["timer"].to<JsonObject>(), millis());
+  sendJsonDoc(out);
+}
+
+void handleApiAlarmsGet() {
+  JsonDocument out;
+  out["ok"] = true;
+  out["max"] = (int)FOCUS_MAX_ALARMS;
+  JsonArray arr = out["alarms"].to<JsonArray>();
+  const FocusAlarm* a = focusAlarms();
+  int count = 0;
+  for (int i = 0; i < FOCUS_MAX_ALARMS; i++) {
+    if (!a[i].used) continue;
+    fillAlarmJson(arr.add<JsonObject>(), i + 1, a[i]);
+    count++;
+  }
+  out["count"] = count;
+  sendJsonDoc(out);
+}
+
+// Reads "id" from a JSON body / query args; 1..FOCUS_MAX_ALARMS only.
+bool readAlarmId(JsonObject obj, int& idOut) {
+  if (!reqHas(obj, "id")) {
+    sendJsonError(400, "Missing alarm id");
+    return false;
+  }
+  bool ok = false;
+  long v = reqLong(obj, "id", 0, &ok);
+  if (!ok || v < 1 || v > (long)FOCUS_MAX_ALARMS) {
+    sendJsonError(400, "id must be an integer 1-4");
+    return false;
+  }
+  idOut = (int)v;
+  return true;
+}
+
+void handleApiAlarmsPost() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+
+  long id = 0;
+  if (reqHas(obj, "id")) {
+    bool ok = false;
+    id = reqLong(obj, "id", 0, &ok);
+    if (!ok || id < 0 || id > (long)FOCUS_MAX_ALARMS) {
+      sendJsonError(400, "id must be 1-4 (0 or omitted creates a new alarm)");
+      return;
+    }
+  }
+  const FocusAlarm* existing = nullptr;
+  if (id > 0) {
+    const FocusAlarm* a = focusAlarms();
+    if (!a[id - 1].used) {
+      sendJsonError(404, "Alarm not found");
+      return;
+    }
+    existing = &a[id - 1];
+  }
+
+  int hour = existing ? (int)existing->hour : -1;
+  if (reqHas(obj, "hour")) {
+    bool ok = false;
+    long v = reqLong(obj, "hour", -1, &ok);
+    if (!ok || v < 0 || v > 23) {
+      sendJsonError(400, "hour must be an integer 0-23");
+      return;
+    }
+    hour = (int)v;
+  }
+  if (hour < 0) {
+    sendJsonError(400, "Missing hour (0-23)");
+    return;
+  }
+
+  int minute = existing ? (int)existing->minute : -1;
+  if (reqHas(obj, "minute")) {
+    bool ok = false;
+    long v = reqLong(obj, "minute", -1, &ok);
+    if (!ok || v < 0 || v > 59) {
+      sendJsonError(400, "minute must be an integer 0-59");
+      return;
+    }
+    minute = (int)v;
+  }
+  if (minute < 0) {
+    sendJsonError(400, "Missing minute (0-59)");
+    return;
+  }
+
+  uint8_t mask = existing ? existing->daysMask : 0x7F;
+  if (reqHas(obj, "days")) {
+    String ds = reqStr(obj, "days");
+    ds.trim();
+    ds.toLowerCase();
+    if (!focusParseDays(ds.c_str(), mask)) {
+      sendJsonError(400, "days must be daily|weekdays|weekends or comma-separated sun,mon,tue,wed,thu,fri,sat");
+      return;
+    }
+  } else if (reqHas(obj, "daysMask")) {
+    bool ok = false;
+    long v = reqLong(obj, "daysMask", 0, &ok);
+    if (!ok || v < 1 || v > 127) {
+      sendJsonError(400, "daysMask must be an integer 1-127 (bit 0 Sunday .. bit 6 Saturday)");
+      return;
+    }
+    mask = (uint8_t)v;
+  }
+
+  String label = existing ? String(existing->label) : String("");
+  if (reqHas(obj, "label")) label = reqStr(obj, "label");
+  label.trim();
+  if (label.length() > 16) {
+    sendJsonError(400, "label must be up to 16 printable ASCII characters");
+    return;
+  }
+
+  bool enabled = existing ? existing->enabled : true;
+  if (reqHas(obj, "enabled")) {
+    bool ok = false;
+    bool b = reqBool(obj, "enabled", false, &ok);
+    if (!ok) {
+      sendJsonError(400, "enabled must be true or false");
+      return;
+    }
+    enabled = b;
+  }
+
+  char err[96];
+  int saved = focusAlarmUpsert((int)id, (uint8_t)hour, (uint8_t)minute, mask, label.c_str(), enabled, err, sizeof(err));
+  if (saved < 0) {
+    sendJsonError(400, err);
+    return;
+  }
+
+  JsonDocument out;
+  out["ok"] = true;
+  out["id"] = saved;
+  out["message"] = String("Alarm #") + saved + " saved";
+  fillAlarmJson(out["alarm"].to<JsonObject>(), saved, focusAlarms()[saved - 1]);
+  sendJsonDoc(out);
+}
+
+void handleApiAlarmDelete() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  int id = 0;
+  if (!readAlarmId(obj, id)) return;
+  if (!focusAlarmDelete(id)) {
+    sendJsonError(404, "Alarm not found");
+    return;
+  }
+  lastFrame = 0;
+  JsonDocument out;
+  out["ok"] = true;
+  out["id"] = id;
+  out["message"] = String("Alarm #") + id + " deleted";
+  sendJsonDoc(out);
+}
+
+void handleApiAlarmToggle() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  int id = 0;
+  if (!readAlarmId(obj, id)) return;
+  if (!reqHas(obj, "enabled")) {
+    sendJsonError(400, "Missing enabled (true or false)");
+    return;
+  }
+  bool ok = false;
+  bool enabled = reqBool(obj, "enabled", false, &ok);
+  if (!ok) {
+    sendJsonError(400, "enabled must be true or false");
+    return;
+  }
+  if (!focusAlarmSetEnabled(id, enabled)) {
+    sendJsonError(404, "Alarm not found");
+    return;
+  }
+  if (screenMode == SCREEN_TIMER) lastFrame = 0;
+  JsonDocument out;
+  out["ok"] = true;
+  out["id"] = id;
+  out["enabled"] = enabled;
+  out["message"] = String("Alarm #") + id + (enabled ? " enabled" : " disabled");
+  sendJsonDoc(out);
+}
+
+void handleApiAlarmTest() {
+  JsonDocument doc;
+  parseJsonBody(doc);
+  JsonObject obj = doc.as<JsonObject>();
+  int id = 0;
+  if (!readAlarmId(obj, id)) return;
+  unsigned long now = millis();
+  if (!focusAlarmTest(id, now)) {
+    sendJsonError(404, "Alarm not found");
+    return;
+  }
+  focusWakeForUi(now);
+  lastFrame = 0;
+  JsonDocument out;
+  out["ok"] = true;
+  out["id"] = id;
+  out["ringing"] = true;
+  out["message"] = String("Alarm #") + id + " ringing (test)";
+  fillTimerJson(out["timer"].to<JsonObject>(), millis());
+  sendJsonDoc(out);
+}
+
 void ensureWebServerStarted() {
   if (webServerStarted) return;
   setupWebServer();
@@ -2806,6 +3763,13 @@ void setupWebServer() {
   webServer.on("/api/wifi/scan", HTTP_POST, handleApiScanPost);
   webServer.on("/api/wifi/portal", HTTP_POST, handleApiWifiPortal);
   webServer.on("/api/wifi/connect", HTTP_POST, handleApiWifiConnect);
+  webServer.on("/api/timer", HTTP_GET, handleApiTimerGet);
+  webServer.on("/api/timer", HTTP_POST, handleApiTimerPost);
+  webServer.on("/api/alarms", HTTP_GET, handleApiAlarmsGet);
+  webServer.on("/api/alarms", HTTP_POST, handleApiAlarmsPost);
+  webServer.on("/api/alarms/delete", HTTP_POST, handleApiAlarmDelete);
+  webServer.on("/api/alarms/toggle", HTTP_POST, handleApiAlarmToggle);
+  webServer.on("/api/alarms/test", HTTP_POST, handleApiAlarmTest);
   webServer.onNotFound(handleWebNotFound);
   webServer.begin();
 }
@@ -2867,6 +3831,7 @@ void setup() {
 
   loadState();
   loadWiFiCreds();
+  focusBegin();          // FocusEngine: load timer settings + daily alarms from NVS
 
   Wire.begin(OLED_SDA, OLED_SCL);
   Wire.setClock(400000);
@@ -2948,6 +3913,9 @@ void loop() {
 
   updateAnimation(now);
 
+  // focus/timer countdown, phase ring, snooze and daily alarms
+  serviceFocus(now);
+
   // weather overlay (reaction icon + temp) expires after its 6 s window
   if (weatherOverlayUntil != 0 && now >= weatherOverlayUntil) {
     weatherOverlayUntil = 0;
@@ -2964,7 +3932,8 @@ void loop() {
 
   // auto night mode: dim moon+stars screen after 20 s idle at night
   if (!sleeping && !nightScreen && !nightForced && isNightHour() &&
-      screenMode == SCREEN_FACE && (now - lastActivity) >= NIGHT_IDLE_MS) {
+      screenMode == SCREEN_FACE && !focusAlarmRinging() && !focusRingActive() &&
+      (now - lastActivity) >= NIGHT_IDLE_MS) {
     enterNightScreen(false);
   }
 
@@ -2984,16 +3953,25 @@ void loop() {
   }
   if (stateDirty && now - lastStateSave >= 60000UL) saveState();
 
-  // OLED refresh
+  // OLED refresh: alarm ring > focus ring > night > timer screen > info > face
   if (!sleeping) {
-    unsigned long interval = nightScreen ? FRAME_MS_NIGHT
-                            : (screenMode == SCREEN_INFO ? FRAME_MS_INFO : FRAME_MS_FACE);
+    bool alarmRing = focusAlarmRinging();
+    bool focusRing = focusRingActive();
+    bool timerView = (screenMode == SCREEN_TIMER);
+    unsigned long interval = (alarmRing || focusRing) ? FRAME_MS_TIMER
+                            : (nightScreen ? FRAME_MS_NIGHT
+                            : (timerView ? FRAME_MS_TIMER
+                            : (screenMode == SCREEN_INFO ? FRAME_MS_INFO : FRAME_MS_FACE)));
     if (now - lastFrame >= interval) {
       lastFrame = now;
-      if (nightScreen) {
+      if (alarmRing || focusRing) {
+        focusRenderScreen(now, clockStr.c_str());
+      } else if (nightScreen) {
         int ox = (int)lroundf(1.2f * sinf((float)now / 19000.0f));
         int oy = (int)lroundf(0.8f * sinf((float)now / 27000.0f + 0.7f));
         renderNight(now, clockStr.c_str(), ox, oy);
+      } else if (timerView) {
+        focusRenderScreen(now, clockStr.c_str());
       } else if (screenMode == SCREEN_INFO) {
         drawInfoScreen();
       } else {
