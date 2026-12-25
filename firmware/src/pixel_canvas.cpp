@@ -140,7 +140,7 @@ bool canvasDelete(int id) {
   if (sourceId == id) sourceId = 0;
   return true;
 }
-void canvasRender() {
+void canvasDraw() {
   oled.clearBuffer();
   if (previewBytes == CANVAS_PHOTO_BYTES) {
     for (int y = 0; y < 64; ++y) for (int x = 0; x < 128; ++x)
@@ -149,5 +149,5 @@ void canvasRender() {
     for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x)
       if (preview[y * 2 + x / 8] & (0x80 >> (x % 8))) oled.drawBox(32 + x*4, y*4, 4, 4);
   }
-  oled.sendBuffer();
 }
+void canvasRender() { canvasDraw(); oled.sendBuffer(); }

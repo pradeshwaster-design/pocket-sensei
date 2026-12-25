@@ -197,6 +197,20 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 .toast.ok { border-color: #1e6b57; color: #c9fbe9; }
 .toast.err { border-color: #7a2a3c; color: #ffd5dc; }
 .toast.info { border-color: #36577e; color: #d6e9ff; }
+.view-nav { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 14px; padding:7px; border:1px solid var(--line); border-radius:14px; background:var(--panel2); }
+.view-nav button { flex:1 1 auto; min-height:42px; }
+.view-nav button[aria-current="page"] { background:#16433f; border-color:var(--accent); color:#eafffb; }
+[hidden] { display:none !important; }
+.quick-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(105px,1fr)); gap:8px; }
+.quick-actions button { min-height:46px; }
+.gallery-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(135px,1fr)); gap:10px; margin:12px 0; }
+.gallery-tile { background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:8px; min-width:0; }
+.gallery-tile canvas { width:100%; aspect-ratio:2; background:#04070d; border-radius:6px; image-rendering:pixelated; }
+.gallery-tile strong { display:block; overflow-wrap:anywhere; margin:5px 0; }
+.gallery-tile button { padding:6px 8px; }
+.pref-form { display:grid; gap:10px; max-width:480px; }
+.pref-form label { display:grid; gap:4px; color:var(--muted); }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition:none !important; animation:none !important; } }
 @media (max-width: 980px) {
   .col-5, .col-7, .col-6 { grid-column: span 12; }
   .wifi-layout, .timer-layout { grid-template-columns: minmax(0, 1fr); }
@@ -223,6 +237,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       </div>
     </div>
     <div class="pills">
+      <button type="button" id="returnFace" class="primary">Return to face</button>
       <span id="wifiPill" class="pill off">WiFi -</span>
       <span id="connPill" class="pill off">Connecting...</span>
       <a id="mdnsLink" class="pill link" href="http://pocket-sensei.local/" target="_blank" rel="noopener">pocket-sensei.local</a>
@@ -231,8 +246,16 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
   <div id="portalBanner" class="banner" role="status"></div>
 
+  <nav class="view-nav" aria-label="Dashboard sections">
+    <button type="button" id="tabHome" aria-current="page">Home</button>
+    <button type="button" id="tabTools">Tools</button>
+    <button type="button" id="tabGallery">Gallery</button>
+    <button type="button" id="tabCompanion">Companion</button>
+    <button type="button" id="tabSettings">Settings</button>
+  </nav>
+
   <main class="grid">
-    <section class="card col-7">
+    <section class="card col-7" data-view="home">
       <h2>OLED preview</h2>
       <p class="hint">Approximate live view of the 128x64 screen. Screen, face and overlays follow the device.</p>
       <div class="preview-frame"><canvas id="oled" width="256" height="128" aria-label="OLED preview"></canvas></div>
@@ -244,7 +267,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       </div>
     </section>
 
-    <section class="card col-5">
+    <section class="card col-5" data-view="home">
       <h2>Status</h2>
       <p class="hint">Mood, bond and touch state are saved in NVS on the device.</p>
       <div class="tiles">
@@ -311,7 +334,19 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       </div>
     </section>
 
-    <section class="card col-12" id="timerCard">
+    <section class="card col-12" data-view="home">
+      <h2>Quick actions</h2>
+      <p class="hint">Open a tool on the device or jump to its controls.</p>
+      <div class="quick-actions">
+        <button type="button" id="quickTimer">Timer</button>
+        <button type="button" id="quickGallery">Gallery</button>
+        <button type="button" id="quickCoin">Flip coin</button>
+        <button type="button" id="quickDice">Roll D6</button>
+        <button type="button" id="quickGuide">Touch guide</button>
+      </div>
+    </section>
+
+    <section class="card col-12" data-view="tools" id="timerCard">
       <div class="row between" style="margin-bottom:4px">
         <div>
           <h2>Focus timer &amp; alarms</h2>
@@ -393,7 +428,24 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       </div>
     </section>
 
-    <section class="card col-12" id="pixelCard">
+    <section class="card col-12" data-view="gallery">
+      <h2>Device gallery</h2>
+      <p class="hint">Saved images live on the device. Show one, mark a favorite or play the slideshow.</p>
+      <div class="row">
+        <button type="button" id="galleryAll" class="primary">All images</button>
+        <button type="button" id="galleryFavorites">Favorites</button>
+        <button type="button" id="galleryPlay">Play slideshow</button>
+        <button type="button" id="galleryStop">Stop slideshow</button>
+      </div>
+      <div id="galleryGrid" class="gallery-grid" aria-live="polite"></div>
+      <div class="row">
+        <button type="button" id="galleryPrev">Previous</button>
+        <span id="galleryPage" class="form-note"></span>
+        <button type="button" id="galleryNext">Next</button>
+      </div>
+    </section>
+
+    <section class="card col-12" data-view="gallery" id="pixelCard">
       <h2>Pixel Canvas</h2>
       <p class="hint">Draw 16x16 art or convert a photo to the 128x64 monochrome OLED. Saved slots live on the device.</p>
       <div class="pixel-layout">
@@ -436,7 +488,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       </div>
     </section>
 
-    <section class="card col-12" id="deskCard">
+    <section class="card col-12" data-view="tools" id="deskCard">
       <h2>Pocket Tools</h2>
       <p class="hint">On the device, double-tap, then hold for two seconds and release to open tools. Tap to move, double-tap to select, and hold to go back.</p>
       <div class="row">
@@ -460,7 +512,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       <p class="form-note" id="deskStatus">Tools closed.</p>
     </section>
 
-    <section class="card col-12">
+    <section class="card col-12" data-view="companion">
       <div class="row between" style="margin-bottom:6px">
         <div>
           <h2>Expressions (37)</h2>
@@ -474,7 +526,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       <div id="exprGrid" class="expr-grid"><p class="hint">Loading expressions...</p></div>
     </section>
 
-    <section class="card col-6">
+    <section class="card col-6" data-view="companion">
       <h2>Mood, bond &amp; quick controls</h2>
       <p class="hint">Sliders write straight to NVS. Quick controls mirror the serial CLI.</p>
       <div class="field">
@@ -515,7 +567,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       <button type="button" id="resetBtn" class="danger small">Reset progress (mood 70, bond 5, touches 0)</button>
     </section>
 
-    <section class="card col-6" id="simCard">
+    <section class="card col-6" data-view="companion" id="simCard">
       <h2>Touch simulator</h2>
       <p class="hint">Injects synthetic touch edges into the same queue as the TTP223 pad.</p>
       <div class="sim-group">
@@ -551,7 +603,23 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       <p class="form-note">Sim gestures can take several seconds (hold soothing, sleep combo). Watch the OLED preview and Status tiles update while they run.</p>
     </section>
 
-    <section class="card col-12">
+    <section class="card col-12" data-view="settings">
+      <h2>Personalize</h2>
+      <p class="hint">These preferences are saved on the device.</p>
+      <div class="pref-form">
+        <label>Companion name <input id="prefName" type="text" maxlength="16" value="Sensei"></label>
+        <label>Slideshow speed
+          <select id="prefSpeed"><option value="3">3 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="30">30 seconds</option></select>
+        </label>
+        <label><span><input type="checkbox" id="prefHints" checked> Show menu gesture hints</span></label>
+        <div class="row">
+          <button type="button" id="savePrefs" class="primary">Save preferences</button>
+          <button type="button" id="showGuide">Show touch guide</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card col-12" data-view="settings">
       <h2>WiFi &amp; setup portal</h2>
       <p class="hint">The dashboard works on your home WiFi via mDNS or IP. To change WiFi, open the setup portal: join the open AP and use the form on <b>http://192.168.4.1/</b> (or this page while it is open).</p>
       <div class="wifi-layout">
@@ -614,6 +682,90 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   var alarmFormOpen = false;
   var cfgDirty = false;
   var lastAlarmUiKey = '';
+  var activeView = 'home', galleryFavorites = false, galleryPage = 0;
+  var galleryGeneration = 0, galleryCache = {}, prefsLoaded = false;
+  var viewNames = ['home', 'tools', 'gallery', 'companion', 'settings'];
+  function switchView(view) {
+    if (viewNames.indexOf(view) < 0) return;
+    activeView = view;
+    document.querySelectorAll('[data-view]').forEach(function (el) {
+      el.hidden = el.getAttribute('data-view') !== view;
+    });
+    viewNames.forEach(function (v) {
+      var button = $('tab' + v.charAt(0).toUpperCase() + v.slice(1));
+      if (v === view) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    });
+    if (view === 'gallery') { galleryPage = 0; loadPixelSlots(); renderGallery(); }
+  }
+  viewNames.forEach(function (view) {
+    $('tab' + view.charAt(0).toUpperCase() + view.slice(1)).addEventListener('click', function () { switchView(view); });
+  });
+  $('returnFace').addEventListener('click', function () { deskAction({ action: 'face' }); });
+  [['quickTimer','timer'],['quickGallery','canvas'],['quickCoin','coin'],['quickDice','dice'],['quickGuide','help'],['showGuide','help']]
+    .forEach(function (pair) {
+      $(pair[0]).addEventListener('click', function () { deskAction({ action: 'open', page: pair[1] }); });
+    });
+  $('savePrefs').addEventListener('click', function () {
+    var name = $('prefName').value.trim(), seconds = Number($('prefSpeed').value);
+    if (!/^[\x20-\x7e]{1,16}$/.test(name)) { showToast('Use 1-16 printable characters for the name', 'err'); return; }
+    deskAction({ action: 'settings', name: name, slideSeconds: seconds, hints: $('prefHints').checked });
+  });
+  $('galleryAll').addEventListener('click', function () { galleryFavorites = false; galleryPage = 0; renderGallery(); });
+  $('galleryFavorites').addEventListener('click', function () { galleryFavorites = true; galleryPage = 0; renderGallery(); });
+  $('galleryPlay').addEventListener('click', function () { deskAction({ action: 'slideshow' }); });
+  $('galleryStop').addEventListener('click', function () { deskAction({ action: 'stop' }); });
+  $('galleryPrev').addEventListener('click', function () { if (galleryPage) { --galleryPage; renderGallery(); } });
+  $('galleryNext').addEventListener('click', function () { ++galleryPage; renderGallery(); });
+
+  function renderGallery() {
+    if (activeView !== 'gallery') return;
+    var generation = ++galleryGeneration, grid = $('galleryGrid');
+    var list = pixelSlots.filter(function (s) { return !galleryFavorites || s.favorite; });
+    var pages = Math.max(1, Math.ceil(list.length / 12));
+    galleryPage = Math.min(galleryPage, pages - 1);
+    $('galleryAll').className = galleryFavorites ? '' : 'primary';
+    $('galleryFavorites').className = galleryFavorites ? 'primary' : '';
+    $('galleryPrev').disabled = galleryPage === 0;
+    $('galleryNext').disabled = galleryPage >= pages - 1;
+    setText('galleryPage', 'Page ' + (galleryPage + 1) + ' of ' + pages);
+    grid.textContent = '';
+    if (!list.length) {
+      grid.textContent = galleryFavorites ? 'No favorites yet. Star an image in All images.' : 'No saved images yet. Draw or upload below.';
+      return;
+    }
+    var chain = Promise.resolve();
+    list.slice(galleryPage * 12, galleryPage * 12 + 12).forEach(function (slot) {
+      var tile = document.createElement('div'); tile.className = 'gallery-tile';
+      var thumb = document.createElement('canvas'); thumb.width = 256; thumb.height = 128;
+      thumb.setAttribute('aria-label', slot.name + ' thumbnail'); tile.appendChild(thumb);
+      var title = document.createElement('strong'); title.textContent = slot.id + ' · ' + slot.name; tile.appendChild(title);
+      var row = document.createElement('div'); row.className = 'row'; tile.appendChild(row);
+      function button(text, fn) {
+        var b = document.createElement('button'); b.type = 'button'; b.textContent = text;
+        b.addEventListener('click', fn); row.appendChild(b); return b;
+      }
+      button('Show', function () { pixelAction({ action: 'show', id: slot.id }); });
+      var star = button(slot.favorite ? 'Unstar' : 'Star', function () {
+        deskAction({ action: 'favorite', id: slot.id, favorite: !slot.favorite }).then(function (r) { if (r) loadPixelSlots(); });
+      });
+      star.setAttribute('aria-pressed', slot.favorite ? 'true' : 'false');
+      button('Edit', function () { $('pixelSlot').value = String(slot.id); $('pixelLoad').click(); $('pixelCard').scrollIntoView(); });
+      grid.appendChild(tile);
+      function paint(data) {
+        if (generation !== galleryGeneration) return;
+        var c = thumb.getContext('2d'); c.fillStyle = '#04070d'; c.fillRect(0, 0, 256, 128);
+        drawCanvasPreview(c, data);
+      }
+      if (galleryCache[slot.id]) paint(galleryCache[slot.id]);
+      else chain = chain.then(function () {
+        if (generation !== galleryGeneration) return;
+        return api('/api/canvas?id=' + slot.id).then(function (r) {
+          galleryCache[slot.id] = r.item.data; paint(r.item.data);
+        }).catch(function () {});
+      });
+    });
+  }
 
   function showToast(msg, kind) {
     var t = $('toast');
@@ -1376,12 +1528,16 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     select.value = String(selected || 1);
     setText('pixelStatus', pixelSlots.length + ' / ' + pixelCapacity + ' slots used' +
       (canvas.freeEntries === undefined ? '' : ' - ' + canvas.freeEntries + ' NVS entries free'));
+    renderGallery();
   }
   function loadPixelSlots() {
     return api('/api/canvas').then(function (r) { updatePixelSlots(r.canvas); })
       .catch(function () { setText('pixelStatus', 'Canvas storage unavailable.'); });
   }
   function pixelAction(body) {
+    if (body.action === 'save' || body.action === 'delete') {
+      delete galleryCache[body.id]; ++galleryGeneration;
+    }
     return act(function () { return post('/api/canvas', body); }, function (r) { return 'Canvas: ' + r.action; })
       .then(function (r) { if (r) updatePixelSlots(r.canvas); return r; });
   }
@@ -1484,6 +1640,12 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   });
   function updateDeskCard(d) {
     if (!d) return;
+    if (!prefsLoaded && d.name) {
+      $('prefName').value = d.name;
+      $('prefSpeed').value = String(d.slideSeconds || 5);
+      $('prefHints').checked = d.hints !== false;
+      prefsLoaded = true;
+    }
     var info = d.visible ? d.page + (d.item ? ' - ' + d.item : '') : 'Tools closed';
     if (d.visible && d.page === 'coin') info += d.value === 1 ? ' - Heads' : ' - Tails';
     if (d.visible && d.page === 'dice') info += ' - D' + d.sides + ': ' + d.value;
@@ -1492,7 +1654,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   }
   function deskAction(body) {
     return act(function () { return post('/api/desk', body); }, 'Tools updated')
-      .then(function (r) { if (r) updateDeskCard(r.desk); });
+      .then(function (r) { if (r) updateDeskCard(r.desk); return r; });
   }
   $('deskHome').addEventListener('click', function () { deskAction({ action: 'open', page: 'home' }); });
   $('deskTimer').addEventListener('click', function () { deskAction({ action: 'open', page: 'timer' }); });
@@ -1911,6 +2073,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   });
 
   // ---------- boot ----------
+  switchView('home');
   loadExpressions();
   loadAlarms();
   drawPixelEditor();

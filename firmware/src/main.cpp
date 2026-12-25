@@ -1,5 +1,5 @@
 // =====================================================
-// Pocket Sensei - firmware 0.4.0
+// Pocket Sensei - firmware 0.7.0
 // ESP32-C3 desk companion
 //
 // Hardware:
@@ -117,7 +117,7 @@ const int BRIGHT_NIGHT  = 90;
 
 // Phase 2: web dashboard, mDNS and WiFi setup portal
 #ifndef POCKET_SENSEI_VERSION
-#define POCKET_SENSEI_VERSION "0.6.0"   // EspHub build passes its version.txt value
+#define POCKET_SENSEI_VERSION "0.7.0"   // EspHub build passes its version.txt value
 #endif
 const char* const FW_VERSION = POCKET_SENSEI_VERSION;
 const char* const MDNS_HOST = "pocket-sensei";              // http://pocket-sensei.local/
@@ -3049,6 +3049,10 @@ void buildStatusJson(JsonDocument& doc) {
   desk["value"] = deskValue();
   desk["minutes"] = deskMinutes();
   desk["canvasId"] = deskCanvasId();
+  desk["slideshow"] = deskSlideshow();
+  desk["name"] = deskName();
+  desk["slideSeconds"] = deskSlideSeconds();
+  desk["hints"] = deskHints();
 
   JsonObject d = doc["diag"].to<JsonObject>();
   d["freeHeap"] = ESP.getFreeHeap();
@@ -3449,6 +3453,7 @@ void fillCanvasJson(JsonObject out) {
     item["id"] = id;
     item["name"] = String(art->name);
     item["type"] = art->photo ? "photo" : "pixel";
+    item["favorite"] = deskFavorite(id);
   }
 }
 
@@ -3473,6 +3478,7 @@ void handleApiCanvasGet() {
     JsonObject item = out["item"].to<JsonObject>();
     item["id"] = id; item["name"] = String(art->name);
     item["type"] = art->photo ? "photo" : "pixel"; item["data"] = String(hex);
+    item["favorite"] = deskFavorite(id);
     sendJsonDoc(out);
     return;
   }
@@ -3525,6 +3531,7 @@ void handleApiCanvasPost() {
     if (action == "delete") {
       if (!canvasSlot((int)id)) { sendJsonError(404, "Canvas slot not found"); return; }
       if (!canvasDelete((int)id)) { sendJsonError(500, "Could not delete canvas"); return; }
+      deskForgetFavorite((int)id);
     } else {
       String name = reqStr(obj, "name");
       String data = reqStr(obj, "data");
@@ -3566,6 +3573,8 @@ void fillDeskJson(JsonObject out) {
   out["item"] = String(deskItem(deskIndex()));
   out["sides"] = deskSides(); out["value"] = deskValue();
   out["minutes"] = deskMinutes(); out["canvasId"] = deskCanvasId();
+  out["slideshow"] = deskSlideshow(); out["name"] = deskName();
+  out["slideSeconds"] = deskSlideSeconds(); out["hints"] = deskHints();
 }
 void handleApiDeskGet() {
   JsonDocument out; out["ok"] = true;
@@ -3580,7 +3589,8 @@ void handleApiDeskPost() {
   if (focusAlarmRinging() || focusRingActive()) { sendJsonError(409, "Dismiss the ring first"); return; }
   if (action == "open") {
     String page = reqStr(obj, "page", "home");
-    if (page != "home" && page != "timer" && page != "canvas" && page != "coin" && page != "dice") {
+    if (page != "home" && page != "timer" && page != "canvas" && page != "coin" && page != "dice" &&
+        page != "settings" && page != "help") {
       sendJsonError(400, "Unknown tools page"); return;
     }
     if (page == "dice" && reqHas(obj, "sides")) {
@@ -3588,6 +3598,37 @@ void handleApiDeskPost() {
       if (!ok || !deskSetSides(sides)) { sendJsonError(400, "Unsupported dice size"); return; }
     }
     openDeskScreen(page.c_str());
+  } else if (action == "favorite") {
+    bool idOk = false, favOk = false;
+    long id = reqLong(obj, "id", 0, &idOk);
+    bool favorite = reqBool(obj, "favorite", false, &favOk);
+    if (!idOk || !favOk || id < 1 || id > CANVAS_SLOTS || !canvasSlot(id)) {
+      sendJsonError(400, "Choose an existing slot and a favorite value"); return;
+    }
+    if (!deskSetFavorite(id, favorite)) { sendJsonError(500, "Could not save favorite"); return; }
+  } else if (action == "settings") {
+    bool secOk = false, hintsOk = false;
+    String name = reqStr(obj, "name", deskName());
+    long seconds = reqLong(obj, "slideSeconds", deskSlideSeconds(), &secOk);
+    bool hints = reqBool(obj, "hints", deskHints(), &hintsOk);
+    if ((reqHas(obj, "slideSeconds") && !secOk) || (reqHas(obj, "hints") && !hintsOk) ||
+        !deskUpdateSettings(name.c_str(), seconds, hints)) {
+      sendJsonError(400, "Use a 1-16 character name and 3, 5, 10 or 30 seconds"); return;
+    }
+  } else if (action == "slideshow") {
+    bool any = false;
+    for (int id = 1; id <= CANVAS_SLOTS; ++id) if (canvasSlot(id)) { any = true; break; }
+    if (!any) { sendJsonError(404, "Save an image first"); return; }
+    openDeskScreen("canvas");
+    deskStartSlideshow();
+  } else if (action == "stop") {
+    deskStopSlideshow();
+  } else if (action == "face") {
+    if (sleeping) wakeUp();
+    if (nightScreen || nightForced) exitNightScreen();
+    focusClearInputState();
+    if (touchDown) gestureConsumed = true;
+    applyDeskResult(DESK_EXIT);
   } else {
     if (screenMode != SCREEN_DESK) { sendJsonError(409, "Open tools first"); return; }
     deskTapPending = false; deskTapCount = 0;
@@ -4105,6 +4146,7 @@ void setup() {
   loadWiFiCreds();
   focusBegin();          // FocusEngine: load timer settings + daily alarms from NVS
   canvasBegin();
+  deskBegin();
 
   Wire.begin(OLED_SDA, OLED_SCL);
   Wire.setClock(400000);
@@ -4200,6 +4242,10 @@ void loop() {
 
   // focus/timer countdown, phase ring, snooze and daily alarms
   serviceFocus(now);
+  if (screenMode == SCREEN_DESK && !focusAlarmRinging() && !focusRingActive()) {
+    deskTick(now);
+    if (deskSlideshow()) lastActivity = now;
+  }
 
   // weather overlay (reaction icon + temp) expires after its 6 s window
   if (weatherOverlayUntil != 0 && now >= weatherOverlayUntil) {
@@ -4245,7 +4291,7 @@ void loop() {
     bool timerView = (screenMode == SCREEN_TIMER);
     unsigned long interval = (alarmRing || focusRing) ? FRAME_MS_TIMER
                             : (nightScreen ? FRAME_MS_NIGHT
-                            : (screenMode == SCREEN_DESK ? (!strcmp(deskPage(), "art") ? 1000 : 90)
+                            : (screenMode == SCREEN_DESK ? (!strcmp(deskPage(), "art") ? 250 : 90)
                             : (screenMode == SCREEN_CANVAS ? 1000
                             : (timerView ? FRAME_MS_TIMER
                             : (screenMode == SCREEN_INFO ? FRAME_MS_INFO : FRAME_MS_FACE)))));

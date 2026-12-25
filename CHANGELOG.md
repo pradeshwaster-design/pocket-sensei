@@ -3,6 +3,16 @@
 The main branch preserves the original project commits followed by the
 numbered releases below. Each release is tagged for easy checkout.
 
+## v0.7.0 — Navigation and dashboard
+
+- Added an icon carousel, a first-use touch guide and remembered tool selection.
+- Added timer confirmation, gallery favorites, slideshow and saved preferences.
+- Organized the dashboard into Home, Tools, Gallery, Companion and Settings.
+- Added thumbnail browsing and quick actions. See [Pocket Tools](docs/POCKET_TOOLS.md).
+- Built both firmware targets and passed 16 dashboard tests. EspHub reported
+  a successful install and the device came online as 0.7.0. Physical touch
+  timing, favorites persistence and slideshow behavior still need a hands-on check.
+
 ## v0.6.0 — Pocket Tools and photos
 
 - Added touch navigation for timers, saved images, coin flips and dice.

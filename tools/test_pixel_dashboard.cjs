@@ -20,17 +20,21 @@ function dashboard() {
   }, { get: (target, key) => target[key] || (() => {}) });
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
-      value: '', style: {}, dataset: {}, handlers: {}, children: [],
+      value: '', style: {}, dataset: {}, handlers: {}, children: [], attrs: {},
       addEventListener(type, fn) { this.handlers[type] = fn; },
       getContext() { return ctx; },
       getBoundingClientRect() { return { left: 0, top: 0, width: 320, height: 320 }; },
-      setPointerCapture() {}, setAttribute() {}, focus() {}, scrollIntoView() {},
+      setPointerCapture() {}, setAttribute(k, v) { this.attrs[k] = v; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      getAttribute(k) { return k === 'data-view' ? id.replace('view-', '') : this.attrs[k]; },
+      focus() {}, scrollIntoView() {},
       appendChild(child) { this.children.push(child); }, removeChild() {}
     });
     return elements.get(id);
   }
   const context = {
-    document: { getElementById: element, querySelectorAll: () => [],
+    document: { getElementById: element, querySelectorAll: selector =>
+      selector === '[data-view]' ? ['home','tools','gallery','companion','settings'].map(v => element('view-' + v)) : [],
       createElement: tag => element('created-' + elements.size + '-' + tag), activeElement: null },
     window: { confirm: () => true },
     fetch(url, options) {
@@ -153,4 +157,61 @@ test('tools dashboard opens games and sends navigation actions', async () => {
     { url: '/api/desk', body: { action: 'next' } },
     { url: '/api/desk', body: { action: 'back' } }
   ]);
+});
+
+test('quick actions and return to face use device controls', async () => {
+  const d = dashboard();
+  d.element('quickCoin').handlers.click();
+  d.element('quickGuide').handlers.click();
+  d.element('returnFace').handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [
+    { url: '/api/desk', body: { action: 'open', page: 'coin' } },
+    { url: '/api/desk', body: { action: 'open', page: 'help' } },
+    { url: '/api/desk', body: { action: 'face' } }
+  ]);
+});
+
+test('preferences validate the name and save slideshow settings', async () => {
+  const d = dashboard();
+  d.element('prefName').value = '🙂';
+  d.element('prefSpeed').value = '10';
+  d.element('savePrefs').handlers.click();
+  assert.equal(posted(d.calls).length, 0);
+  d.element('prefName').value = 'Mochi';
+  d.element('prefHints').checked = false;
+  d.element('savePrefs').handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [
+    { url: '/api/desk', body: { action: 'settings', name: 'Mochi', slideSeconds: 10, hints: false } }
+  ]);
+});
+
+test('gallery slideshow uses the device action', async () => {
+  const d = dashboard();
+  d.element('galleryPlay').handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [{ url: '/api/desk', body: { action: 'slideshow' } }]);
+});
+
+test('dashboard tabs show their own sections and update the current tab', () => {
+  const d = dashboard();
+  d.element('tabTools').handlers.click();
+  assert.equal(d.element('view-tools').hidden, false);
+  assert.equal(d.element('view-home').hidden, true);
+  assert.equal(d.element('tabTools').attrs['aria-current'], 'page');
+  d.element('tabSettings').handlers.click();
+  assert.equal(d.element('view-settings').hidden, false);
+  assert.equal(d.element('view-tools').hidden, true);
+});
+
+test('gallery favorites are saved to the device', async () => {
+  const d = dashboard();
+  d.element('tabGallery').handlers.click();
+  await settle();
+  d.ui.updatePixelSlots({ capacity: 128, slots: [{ id: 2, name: 'Star', favorite: false }] });
+  const tile = d.element('galleryGrid').children.at(-1);
+  tile.children[2].children[1].handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [{ url: '/api/desk', body: { action: 'favorite', id: 2, favorite: true } }]);
 });

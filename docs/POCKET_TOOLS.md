@@ -1,25 +1,59 @@
-# Pocket Tools
+# Pocket Tools and navigation
 
-Open the tools from the face with a double-tap, followed immediately by a third touch held for two seconds. Release when the OLED says to open the menu. Continue holding for ten seconds to use the existing sleep gesture. Ordinary single, double and triple taps, repeated petting or anger taps, and a plain hold retain their face behavior.
+## Open and move around
 
-## Navigation
+From the face, double-tap and immediately hold the third touch for two
+seconds. Release when the menu prompt appears. Holding for ten seconds still
+puts the device to sleep. Normal face taps, petting, anger and soothing remain
+available when the face is active.
 
-Tap once to move to the next item. Double-tap to select. Hold and release to go back. Lists wrap around. Games use a single tap to roll or flip again. Hold to return to the previous menu.
+The first menu visit opens a short touch guide. Double-tap or hold to close
+it. The guide can be opened again from Settings or the dashboard.
 
-- Timer opens a menu for setting a countdown, pausing or resuming, resetting, starting Pomodoro and viewing the timer. Set timer offers presets and Custom minutes. On the custom screen, tap to add a minute, double-tap to start and hold to go back. Starting a timer replaces the current timer.
-- Canvas & photos lists saved images. Select an image and tap to advance to the next saved image. Hold to return to the list.
-- Coin flip shows heads or tails. Tap to flip again.
-- Dice lets you select D4, D6, D8, D10, D12, D20 or D100. Tap to roll again. Hold to return to the dice choices.
+Inside tools, tap to move to the next option, double-tap to select and hold
+to go back. Lists wrap around. The home carousel remembers the last tool
+selected. Choose Face or hold from the home carousel to return to the face.
+Menu hints can be switched off in Settings.
 
-Alarm and timer rings take priority over tools. The normal OLED inactivity sleep still applies. The existing timer screen retains its tap, double-tap, triple-tap and hold controls.
+## Tools
 
-The dashboard has direct tools, game and navigation buttons, along with the existing timer and alarm controls. The canvas card handles photo import, slot management and OLED preview.
+- **Timer** offers 5, 10, 15, 25, 45, 60, 90, 120 and 180 minute presets.
+  The last countdown duration is selected when available. Custom minutes
+  increases by one per tap. Double-tap to start. Replacing an active timer
+  or resetting it asks for confirmation, with Cancel selected first.
+- **Gallery** lists saved images, favorites and a slideshow. Select an image
+  to open it. Tap to see the next image, double-tap to toggle its favorite
+  and hold to return. Slideshow advances automatically at the selected speed.
+  Images remain full-screen after the brief name label disappears.
+- **Coin flip** starts with a flip. Tap to flip again and hold to go back.
+- **Dice** lets you select D4, D6, D8, D10, D12, D20 or D100. Tap to roll
+  again and hold to return to the dice sizes.
+- **Settings** opens the touch guide, toggles hints and sets slideshow speed.
+
+Alarms and timer rings take priority. The slideshow keeps the display awake
+while it is playing. Other screens follow the normal inactivity sleep policy.
+The existing timer screen keeps its own touch controls.
+
+## Dashboard
+
+Home contains the live preview and quick actions. Tools contains timers,
+alarms and games. Gallery contains saved thumbnails, favorites, slideshow,
+the drawing editor and photo upload. Companion contains expressions and
+touch simulation. Settings contains the companion name, hints, slideshow
+speed and Wi-Fi controls. Return to face is available from every tab.
+
+The name, hints, slideshow speed, favorites, last home selection and guide
+completion are saved on the device. Favorite markers belong to slot numbers
+and are cleared when a slot is deleted. Replacing a slot keeps its marker.
 
 ## API
 
-GET /api/desk reports the tools page, selection, dice size, result and visibility.
-
-POST /api/desk accepts open with a page of home, timer, canvas, coin or dice. Dice also accepts sides. When tools are open, next, select, back, roll and close operate the current screen. A ringing alarm or timer returns 409.
+GET /api/desk returns the active tools page and preferences. POST /api/desk
+supports the existing open, next, select, back, roll and close actions.
+Open also accepts settings and help. The new actions are face, slideshow, stop,
+favorite with an id and boolean favorite, and settings with any combination
+of name, slideSeconds and hints. Names use 1–16 printable ASCII characters.
+Slide speed is 3, 5, 10 or 30 seconds. Canvas slot responses include favorite.
 
 ## Verification
 
@@ -27,4 +61,10 @@ Run the dashboard tests from the repository root.
 
     node --test tools/test_pixel_dashboard.cjs tools/test_focus_dashboard.cjs
 
-The EspHub device reported 0.6.0 online after installation. Check the entry gesture and sleep hold on the physical touch pad. Try the original face gestures, set a timer, flip a coin, roll several dice and browse a drawing and photo. Save and reboot to verify persistence, then check alarm priority.
+EspHub reported a successful v0.7.0 installation and the device came online
+with that version. Both firmware builds and 16 dashboard tests passed.
+
+On hardware, check the first-use guide, menu entry and sleep hold, then try
+each tool and return to the face. Save a favorite, reboot and check it again.
+Test slideshow timing and timer confirmation with a running countdown.
+Physical touch timing depends on the pad and should be checked on the device.

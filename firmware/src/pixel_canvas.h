@@ -29,3 +29,4 @@ bool canvasLoad(int id);
 bool canvasSave(int id, const char* name, const char* hex);
 bool canvasDelete(int id);
 void canvasRender();
+void canvasDraw();
