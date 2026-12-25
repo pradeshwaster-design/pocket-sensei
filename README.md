@@ -31,7 +31,7 @@ A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, WiF
 
 ## Release features
 
-Focus timer and daily alarms. See [docs/FOCUS.md](docs/FOCUS.md).
+Focus timer and daily alarms. See [docs/FOCUS.md](docs/FOCUS.md). Pixel Canvas stores six drawings. See [docs/PIXEL_CANVAS.md](docs/PIXEL_CANVAS.md).
 
 ## Hardware
 

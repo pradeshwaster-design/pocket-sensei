@@ -154,3 +154,4 @@ optional battery, mic, servos/wheels later.
 ## Completed releases
 
 - 0.4.0 Focus timer and alarms.
+- 0.5.0 Pixel Canvas drawing slots.

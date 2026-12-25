@@ -65,6 +65,7 @@
 #endif
 #include "face.h"
 #include "focus.h"
+#include "pixel_canvas.h"
 #include "net_worker.h"
 #include "serial_out.h"
 #include "web_ui.h"
@@ -127,7 +128,7 @@ const uint8_t SCAN_LIST_MAX = 12;
 // =====================================
 // STATE
 // =====================================
-enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1, SCREEN_TIMER = 2 };
+enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1, SCREEN_TIMER = 2, SCREEN_CANVAS = 3 };
 
 ScreenMode screenMode = SCREEN_FACE;
 bool sleeping = false;
@@ -1197,6 +1198,15 @@ void onTouchPress(uint32_t ts) {
     return;
   }
 
+  if (screenMode == SCREEN_CANVAS && !focusTouchContext()) {
+    screenMode = SCREEN_FACE;
+    lastFrame = 0;
+    gestureConsumed = true;
+    setLastGesture("canvas-hide");
+    return;
+  }
+
+
   // Timer screen / ringing screens use their own tap state machine.
   if (focusTouchContext()) {
     if (focusTapPending && (int32_t)(ts - focusTapResolveAt) > 0) flushFocusTap(ts);
@@ -1893,6 +1903,7 @@ static const char* timerScreenName() {
   if (focusAlarmRinging()) return "ALARM";
   if (nightScreen) return "NIGHT";
   if (screenMode == SCREEN_TIMER || focusRingActive()) return "TIMER";
+  if (screenMode == SCREEN_CANVAS) return "CANVAS";
   return screenMode == SCREEN_INFO ? "INFO" : "FACE";
 }
 
@@ -2880,6 +2891,7 @@ void buildStatusJson(JsonDocument& doc) {
   if (focusAlarmRinging()) screenName = "alarm";
   else if (nightScreen) screenName = "night";
   else if (screenMode == SCREEN_TIMER || focusRingActive()) screenName = "timer";
+  else if (screenMode == SCREEN_CANVAS) screenName = "canvas";
   else screenName = (screenMode == SCREEN_INFO) ? "info" : "face";
   o["screen"] = screenName;
   o["sleeping"] = sleeping;
@@ -2955,6 +2967,14 @@ void buildStatusJson(JsonDocument& doc) {
   JsonObject tm = doc["timer"].to<JsonObject>();
   fillTimerJson(tm, t);
 
+  JsonObject cv = doc["canvas"].to<JsonObject>();
+  cv["visible"] = (screenMode == SCREEN_CANVAS) && !focusAlarmRinging() && !focusRingActive();
+  cv["source"] = canvasSource();
+  if (screenMode == SCREEN_CANVAS) {
+    char hex[CANVAS_BYTES * 2 + 1];
+    canvasEncode(canvasPixels(), hex);
+    cv["data"] = String(hex);
+  }
   JsonObject d = doc["diag"].to<JsonObject>();
   d["freeHeap"] = ESP.getFreeHeap();
   d["minFreeHeap"] = ESP.getMinFreeHeap();
@@ -3334,6 +3354,131 @@ void handleApiWifiConnect() {
   out["ssid"] = ssid;
   out["timeoutSec"] = (unsigned long)(PORTAL_TRY_TIMEOUT_MS / 1000UL);
   sendJsonDoc(out, 202);
+}
+
+// ----- pixel canvas -----
+void fillCanvasJson(JsonObject out) {
+  char hex[CANVAS_BYTES * 2 + 1];
+  canvasEncode(canvasPixels(), hex);
+  out["data"] = String(hex);
+  out["source"] = canvasSource();
+  out["visible"] = (screenMode == SCREEN_CANVAS) && !focusAlarmRinging() && !focusRingActive();
+  out["capacity"] = CANVAS_SLOTS;
+  JsonArray arr = out["slots"].to<JsonArray>();
+  for (int id = 1; id <= CANVAS_SLOTS; ++id) {
+    const CanvasArt* art = canvasSlot(id);
+    if (!art) continue;
+    JsonObject item = arr.add<JsonObject>();
+    item["id"] = id;
+    item["name"] = String(art->name);
+    item["type"] = "pixel";
+  }
+}
+
+void showCanvasScreen() {
+  if (sleeping) wakeUp();
+  if (nightScreen || nightForced) exitNightScreen();
+  focusClearInputState();
+  if (touchDown) gestureConsumed = true;
+  screenMode = SCREEN_CANVAS;
+  lastActivity = millis();
+  lastFrame = 0;
+}
+
+void handleApiCanvasGet() {
+  JsonDocument out;
+  out["ok"] = true;
+  if (webServer.hasArg("id")) {
+    int id = webServer.arg("id").toInt();
+    const CanvasArt* art = canvasSlot(id);
+    char hex[CANVAS_BYTES * 2 + 1];
+    if (!art || !canvasReadHex(id, hex, sizeof(hex))) { sendJsonError(404, "Canvas slot not found"); return; }
+    JsonObject item = out["item"].to<JsonObject>();
+    item["id"] = id; item["name"] = String(art->name);
+    item["type"] = "pixel"; item["data"] = String(hex);
+    sendJsonDoc(out);
+    return;
+  }
+  fillCanvasJson(out["canvas"].to<JsonObject>());
+  sendJsonDoc(out);
+}
+
+void handleApiCanvasPost() {
+  JsonDocument doc;
+  if (!parseJsonBody(doc)) {
+    sendJsonError(400, "Expected a JSON object");
+    return;
+  }
+  JsonObject obj = doc.as<JsonObject>();
+  String action = reqStr(obj, "action");
+  action.toLowerCase();
+  if (action == "preview" || action == "show") {
+    if (focusAlarmRinging() || focusRingActive()) {
+      sendJsonError(409, "Dismiss the ring before showing canvas");
+      return;
+    }
+    if (action == "preview") {
+      String data = reqStr(obj, "data");
+      if (!canvasPreview(data.c_str())) {
+        sendJsonError(400, "data must contain 64 hexadecimal characters");
+        return;
+      }
+    } else if (reqHas(obj, "id")) {
+      bool ok = false;
+      long id = reqLong(obj, "id", 0, &ok);
+      if (!ok || id < 1 || id > CANVAS_SLOTS || !canvasLoad((int)id)) {
+        sendJsonError(404, "Canvas slot not found");
+        return;
+      }
+    }
+    showCanvasScreen();
+  } else if (action == "hide") {
+    if (screenMode == SCREEN_CANVAS) {
+      screenMode = SCREEN_FACE;
+      lastActivity = millis();
+      lastFrame = 0;
+    }
+  } else if (action == "save" || action == "delete") {
+    bool ok = false;
+    long id = reqLong(obj, "id", 0, &ok);
+    if (!ok || id < 1 || id > CANVAS_SLOTS) {
+      sendJsonError(400, "id must be an integer 1-6");
+      return;
+    }
+    if (action == "delete") {
+      if (!canvasSlot((int)id)) { sendJsonError(404, "Canvas slot not found"); return; }
+      if (!canvasDelete((int)id)) { sendJsonError(500, "Could not delete canvas"); return; }
+    } else {
+      String name = reqStr(obj, "name");
+      String data = reqStr(obj, "data");
+      name.trim();
+      bool validData = data.length() == CANVAS_BYTES * 2 || data.length() == CANVAS_BYTES * 2;
+      for (unsigned int i = 0; validData && i < data.length(); ++i)
+        if (!isHexadecimalDigit(data[i])) validData = false;
+      if (!name.length() || name.length() > CANVAS_NAME_MAX || !validData) {
+        sendJsonError(400, "Provide a 1-16 character name and valid canvas data");
+        return;
+      }
+      for (unsigned int i = 0; i < name.length(); ++i) {
+        if ((unsigned char)name[i] < 32 || (unsigned char)name[i] >= 127) {
+          sendJsonError(400, "Name must use printable ASCII");
+          return;
+        }
+      }
+      if (!canvasSave((int)id, name.c_str(), data.c_str())) {
+        sendJsonError(507, "Not enough device storage or could not save canvas");
+        return;
+      }
+    }
+  } else {
+    sendJsonError(400, "Unknown canvas action");
+    return;
+  }
+  JsonDocument out;
+  out["ok"] = true;
+  out["action"] = action;
+  fillCanvasJson(out["canvas"].to<JsonObject>());
+  sendJsonDoc(out);
 }
 
 // ----- focus timer / alarms -----
@@ -3765,6 +3910,8 @@ void setupWebServer() {
   webServer.on("/api/wifi/connect", HTTP_POST, handleApiWifiConnect);
   webServer.on("/api/timer", HTTP_GET, handleApiTimerGet);
   webServer.on("/api/timer", HTTP_POST, handleApiTimerPost);
+  webServer.on("/api/canvas", HTTP_GET, handleApiCanvasGet);
+  webServer.on("/api/canvas", HTTP_POST, handleApiCanvasPost);
   webServer.on("/api/alarms", HTTP_GET, handleApiAlarmsGet);
   webServer.on("/api/alarms", HTTP_POST, handleApiAlarmsPost);
   webServer.on("/api/alarms/delete", HTTP_POST, handleApiAlarmDelete);
@@ -3832,6 +3979,7 @@ void setup() {
   loadState();
   loadWiFiCreds();
   focusBegin();          // FocusEngine: load timer settings + daily alarms from NVS
+  canvasBegin();
 
   Wire.begin(OLED_SDA, OLED_SCL);
   Wire.setClock(400000);
@@ -3960,8 +4108,9 @@ void loop() {
     bool timerView = (screenMode == SCREEN_TIMER);
     unsigned long interval = (alarmRing || focusRing) ? FRAME_MS_TIMER
                             : (nightScreen ? FRAME_MS_NIGHT
+                            : (screenMode == SCREEN_CANVAS ? 1000
                             : (timerView ? FRAME_MS_TIMER
-                            : (screenMode == SCREEN_INFO ? FRAME_MS_INFO : FRAME_MS_FACE)));
+                            : (screenMode == SCREEN_INFO ? FRAME_MS_INFO : FRAME_MS_FACE))));
     if (now - lastFrame >= interval) {
       lastFrame = now;
       if (alarmRing || focusRing) {
@@ -3972,6 +4121,8 @@ void loop() {
         renderNight(now, clockStr.c_str(), ox, oy);
       } else if (timerView) {
         focusRenderScreen(now, clockStr.c_str());
+      } else if (screenMode == SCREEN_CANVAS) {
+        canvasRender();
       } else if (screenMode == SCREEN_INFO) {
         drawInfoScreen();
       } else {

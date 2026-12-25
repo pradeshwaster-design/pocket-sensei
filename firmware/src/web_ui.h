@@ -157,6 +157,12 @@ select:focus, input[type="text"]:focus, input[type="password"]:focus, input[type
 .alarm-item .al-btns button { padding: 5px 8px; font-size: 11.5px; border-radius: 8px; }
 .alarm-form { margin-top: 10px; padding: 10px; border-radius: 12px; border: 1px solid #24405e; background: #0b1524; }
 .alarm-form-title { font-size: 11px; letter-spacing: 0.8px; text-transform: uppercase; color: var(--accent); margin-bottom: 8px; }
+.pixel-layout { display: grid; grid-template-columns: minmax(180px, 340px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.pixel-editor { display: block; width: 100%; height: auto; aspect-ratio: 1; border: 1px solid #42617c; border-radius: 5px; touch-action: none; cursor: crosshair; }
+.pixel-editor:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pixel-fields { display: flex; flex-direction: column; gap: 10px; }
+.pixel-fields label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+@media (max-width: 650px) { .pixel-layout { grid-template-columns: 1fr; } }
 .day-row { display: flex; flex-wrap: wrap; gap: 5px 8px; align-items: center; }
 .day-row label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #c7dcee; padding: 3px 7px; border-radius: 999px; border: 1px solid #22384f; background: #0d1828; cursor: pointer; }
 .day-row input { accent-color: var(--accent); margin: 0; }
@@ -382,6 +388,39 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
             </div>
           </form>
           <p class="form-note">Rings for 60 s. Tap the device to dismiss, hold to snooze an alarm for 5 minutes, or use the buttons here. Alarms are checked once per minute and fire on the matching weekday.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card col-12" id="pixelCard">
+      <h2>Pixel Canvas</h2>
+      <p class="hint">Draw 16x16 monochrome art for the OLED. Saved slots live on the device.</p>
+      <div class="pixel-layout">
+        <div>
+          <canvas id="pixelEditor" class="pixel-editor" width="320" height="320" tabindex="0" aria-label="16 by 16 pixel editor. Use arrow keys to move and space to paint."></canvas>
+          <div class="row" style="margin-top:8px">
+            <button type="button" id="pixelOn" aria-pressed="true">Light</button>
+            <button type="button" id="pixelOff" aria-pressed="false">Dark</button>
+            <button type="button" id="pixelUndo">Undo</button>
+            <button type="button" id="pixelClear">Clear</button>
+            <button type="button" id="pixelInvert">Invert</button>
+          </div>
+          <p class="form-note">Draw with a mouse or touch. With the editor focused, use arrow keys and space to paint.</p>
+        </div>
+        <div class="pixel-fields">
+          <label>Saved slot <select id="pixelSlot" aria-label="Saved canvas slot"></select></label>
+          <label>Drawing name <input id="pixelName" type="text" maxlength="16" placeholder="e.g. Little star"></label>
+          <div class="row">
+            <button type="button" id="pixelLoad">Load slot</button>
+            <button type="button" id="pixelShowSlot">Show saved slot</button>
+            <button type="button" id="pixelSave" class="primary">Save to slot</button>
+            <button type="button" id="pixelDelete">Delete slot</button>
+          </div>
+          <div class="row">
+            <button type="button" id="pixelShow" class="warm">Show drawing on OLED</button>
+            <button type="button" id="pixelHide">Return to face</button>
+          </div>
+          <p class="form-note" id="pixelStatus">Loading saved drawings...</p>
         </div>
       </div>
     </section>
@@ -963,6 +1002,30 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     c.restore();
   }
 
+  // Canvas wire format: row-major, most significant bit at the left.
+  function decodePixels(hex) {
+    if (typeof hex !== 'string' || !/^[0-9a-f]{64}$/i.test(hex)) return null;
+    var pixels = [];
+    for (var i = 0; i < hex.length; i++) {
+      var n = parseInt(hex.charAt(i), 16);
+      for (var bit = 3; bit >= 0; bit--) pixels.push((n >> bit) & 1);
+    }
+    return pixels;
+  }
+  function encodePixels(pixels) {
+    var hex = '';
+    for (var i = 0; i < 256; i += 4)
+      hex += ((pixels[i] << 3) | (pixels[i + 1] << 2) | (pixels[i + 2] << 1) | pixels[i + 3]).toString(16);
+    return hex;
+  }
+  function drawCanvasPreview(c, hex) {
+    var pixels = decodePixels(hex);
+    if (!pixels) return;
+    c.fillStyle = '#e6f6ff';
+    for (var y = 0; y < 16; y++)
+      for (var x = 0; x < 16; x++)
+        if (pixels[y * 16 + x]) c.fillRect(64 + x * 8, y * 8, 8, 8);
+  }
   function drawOled(d) {
     var c = octx;
     c.setTransform(1, 0, 0, 1, 0, 0);
@@ -976,6 +1039,9 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     if (d.oled.screen === 'timer') {
       if (d.timer && d.timer.focusRinging) { drawRingPreview(c, d); return; }
       drawTimerPreview(c, d); return;
+    }
+    if (d.oled.screen === 'canvas') {
+      drawCanvasPreview(c, d.canvas && d.canvas.data); return;
     }
     if (d.oled.screen === 'night') { drawNight(c, d); return; }
     if (d.oled.screen === 'info') { drawInfo(c, d); return; }
@@ -1134,6 +1200,165 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     updateTimerCard();
     markActiveExpression();
   }
+
+  // ---------- pixel canvas ----------
+  var pixelData = Array(256).fill(0);
+  var pixelHistory = [];
+  var pixelBrush = 1;
+  var pixelCursor = { x: 0, y: 0 };
+  var pixelDragging = false;
+  var pixelLast = null;
+  var pixelSlots = [];
+  var pixelCapacity = 6;
+  var pixelEditor = $('pixelEditor');
+  var pixelContext = pixelEditor.getContext('2d');
+
+  function drawPixelEditor() {
+    var c = pixelContext;
+    c.fillStyle = '#101925'; c.fillRect(0, 0, 320, 320);
+    c.fillStyle = '#e6f6ff';
+    for (var y = 0; y < 16; y++)
+      for (var x = 0; x < 16; x++)
+        if (pixelData[y * 16 + x]) c.fillRect(x * 20, y * 20, 20, 20);
+    c.strokeStyle = '#41546a'; c.lineWidth = 1; c.beginPath();
+    for (var i = 1; i < 16; i++) {
+      c.moveTo(i * 20 + 0.5, 0); c.lineTo(i * 20 + 0.5, 320);
+      c.moveTo(0, i * 20 + 0.5); c.lineTo(320, i * 20 + 0.5);
+    }
+    c.stroke();
+    if (document.activeElement === pixelEditor) {
+      c.strokeStyle = '#34d399'; c.lineWidth = 3;
+      c.strokeRect(pixelCursor.x * 20 + 2, pixelCursor.y * 20 + 2, 16, 16);
+    }
+    $('pixelUndo').disabled = !pixelHistory.length;
+  }
+  function rememberPixels() {
+    pixelHistory.push(pixelData.slice());
+    if (pixelHistory.length > 30) pixelHistory.shift();
+  }
+  function pixelPoint(e) {
+    var r = pixelEditor.getBoundingClientRect();
+    var x = Math.floor((e.clientX - r.left) * 16 / r.width);
+    var y = Math.floor((e.clientY - r.top) * 16 / r.height);
+    return x >= 0 && x < 16 && y >= 0 && y < 16 ? { x: x, y: y } : null;
+  }
+  function paintLine(a, b) {
+    var x = a.x, y = a.y, dx = Math.abs(b.x - x), dy = -Math.abs(b.y - y);
+    var sx = x < b.x ? 1 : -1, sy = y < b.y ? 1 : -1, err = dx + dy;
+    for (;;) {
+      pixelData[y * 16 + x] = pixelBrush;
+      if (x === b.x && y === b.y) break;
+      var e = 2 * err;
+      if (e >= dy) { err += dy; x += sx; }
+      if (e <= dx) { err += dx; y += sy; }
+    }
+    pixelCursor = b;
+  }
+  function updateBrush(value) {
+    pixelBrush = value;
+    $('pixelOn').setAttribute('aria-pressed', value === 1 ? 'true' : 'false');
+    $('pixelOff').setAttribute('aria-pressed', value === 0 ? 'true' : 'false');
+  }
+  pixelEditor.addEventListener('pointerdown', function (e) {
+    var p = pixelPoint(e); if (!p || pixelDragging) return;
+    e.preventDefault(); rememberPixels(); pixelDragging = true; pixelLast = p;
+    pixelEditor.setPointerCapture(e.pointerId); paintLine(p, p); drawPixelEditor();
+  });
+  pixelEditor.addEventListener('pointermove', function (e) {
+    if (!pixelDragging) return;
+    var p = pixelPoint(e);
+    if (!p) { pixelLast = null; return; }
+    paintLine(pixelLast || p, p); pixelLast = p; drawPixelEditor();
+  });
+  function endPixelStroke() { pixelDragging = false; pixelLast = null; }
+  pixelEditor.addEventListener('pointerup', endPixelStroke);
+  pixelEditor.addEventListener('pointercancel', endPixelStroke);
+  pixelEditor.addEventListener('lostpointercapture', endPixelStroke);
+  pixelEditor.addEventListener('focus', drawPixelEditor);
+  pixelEditor.addEventListener('blur', drawPixelEditor);
+  pixelEditor.addEventListener('keydown', function (e) {
+    var x = pixelCursor.x, y = pixelCursor.y;
+    if (e.key === 'ArrowLeft') x--;
+    else if (e.key === 'ArrowRight') x++;
+    else if (e.key === 'ArrowUp') y--;
+    else if (e.key === 'ArrowDown') y++;
+    else if (e.key === ' ') { rememberPixels(); pixelData[y * 16 + x] = pixelBrush; }
+    else return;
+    e.preventDefault();
+    pixelCursor = { x: Math.max(0, Math.min(15, x)), y: Math.max(0, Math.min(15, y)) };
+    drawPixelEditor();
+  });
+  $('pixelOn').addEventListener('click', function () { updateBrush(1); });
+  $('pixelOff').addEventListener('click', function () { updateBrush(0); });
+  $('pixelUndo').addEventListener('click', function () {
+    if (pixelHistory.length) { pixelData = pixelHistory.pop(); drawPixelEditor(); }
+  });
+  $('pixelClear').addEventListener('click', function () {
+    rememberPixels(); pixelData.fill(0); drawPixelEditor();
+  });
+  $('pixelInvert').addEventListener('click', function () {
+    rememberPixels(); pixelData = pixelData.map(function (p) { return 1 - p; }); drawPixelEditor();
+  });
+  function updatePixelSlots(canvas) {
+    pixelSlots = canvas.slots || [];
+    pixelCapacity = canvas.capacity || 6;
+    var select = $('pixelSlot'), selected = Number(select.value) || 0;
+    select.textContent = '';
+    for (var id = 1; id <= pixelCapacity; id++) {
+      var art = pixelSlots.find(function (s) { return s.id === id; });
+      var option = document.createElement('option');
+      option.value = String(id); option.textContent = id + ' - ' + (art ? art.name + ' (' + (art.type || 'pixel') + ')' : 'Empty');
+      select.appendChild(option);
+    }
+    select.value = String(selected || 1);
+    setText('pixelStatus', pixelSlots.length + ' / ' + pixelCapacity + ' slots used' +
+      (canvas.freeEntries === undefined ? '' : ' - ' + canvas.freeEntries + ' NVS entries free'));
+  }
+  function loadPixelSlots() {
+    return api('/api/canvas').then(function (r) { updatePixelSlots(r.canvas); })
+      .catch(function () { setText('pixelStatus', 'Canvas storage unavailable.'); });
+  }
+  function pixelAction(body) {
+    return act(function () { return post('/api/canvas', body); }, function (r) { return 'Canvas: ' + r.action; })
+      .then(function (r) { if (r) updatePixelSlots(r.canvas); return r; });
+  }
+  function selectedPixelSlot() {
+    var id = Number($('pixelSlot').value);
+    return pixelSlots.find(function (s) { return s.id === id; });
+  }
+  $('pixelLoad').addEventListener('click', function () {
+    var art = selectedPixelSlot();
+    if (!art) { showToast('This slot is empty', 'err'); return; }
+    api('/api/canvas?id=' + art.id).then(function (r) {
+      var item = r.item;
+      $('pixelName').value = item.name;
+        var decoded = decodePixels(item.data);
+        if (!decoded) throw new Error('Invalid saved drawing');
+        rememberPixels(); pixelData = decoded; drawPixelEditor();
+    }).catch(function (e) { showToast(e.message, 'err'); });
+  });
+  function saveCanvas(data) {
+    var id = Number($('pixelSlot').value), name = $('pixelName').value.trim();
+    if (!data) { showToast('Enter valid drawing data', 'err'); return; }
+    if (!/^[\x20-\x7e]{1,16}$/.test(name) || id < 1 || id > pixelCapacity || !id) {
+      showToast('Enter a name of 1-16 printable ASCII characters and choose a slot', 'err'); return;
+    }
+    if (selectedPixelSlot() && !window.confirm('Replace this saved drawing?')) return;
+    pixelAction({ action: 'save', id: id, name: name, data: data });
+  }
+  $('pixelSave').addEventListener('click', function () { saveCanvas(encodePixels(pixelData)); });
+  $('pixelDelete').addEventListener('click', function () {
+    var art = selectedPixelSlot();
+    if (!art || !window.confirm('Delete the selected saved drawing?')) return;
+    pixelAction({ action: 'delete', id: art.id });
+  });
+  $('pixelShowSlot').addEventListener('click', function () {
+    var art = selectedPixelSlot();
+    if (art) pixelAction({ action: 'show', id: art.id });
+    else showToast('This slot is empty', 'err');
+  });
+  $('pixelShow').addEventListener('click', function () { pixelAction({ action: 'preview', data: encodePixels(pixelData) }); });
+  $('pixelHide').addEventListener('click', function () { pixelAction({ action: 'hide' }); });
 
   // ---------- focus timer card ----------
   function updateTimerCard() {
@@ -1543,6 +1768,8 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   // ---------- boot ----------
   loadExpressions();
   loadAlarms();
+  drawPixelEditor();
+  loadPixelSlots();
   refreshStatus();
   pollScanTimer();
   function pollScanTimer() {

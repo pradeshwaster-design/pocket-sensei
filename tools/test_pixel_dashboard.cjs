@@ -1,0 +1,120 @@
+// Run with: node --test tools/test_pixel_dashboard.cjs
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+function dashboard() {
+  const source = fs.readFileSync(path.join(__dirname, '../firmware/src/web_ui.h'), 'utf8');
+  const match = source.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(match);
+  const boot = match[1].indexOf('  // ---------- boot ----------');
+  assert.ok(boot >= 0);
+  const script = match[1].slice(0, boot) +
+    'globalThis.ui = { decodePixels, encodePixels, updatePixelSlots, pixels: () => pixelData.slice() }; })();';
+  const elements = new Map(), calls = [];
+  let savedItem = null;
+  const ctx = new Proxy({
+    createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) })
+  }, { get: (target, key) => target[key] || (() => {}) });
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, {
+      value: '', style: {}, dataset: {}, handlers: {}, children: [],
+      addEventListener(type, fn) { this.handlers[type] = fn; },
+      getContext() { return ctx; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 320, height: 320 }; },
+      setPointerCapture() {}, setAttribute() {}, focus() {}, scrollIntoView() {},
+      appendChild(child) { this.children.push(child); }, removeChild() {}
+    });
+    return elements.get(id);
+  }
+  const context = {
+    document: { getElementById: element, querySelectorAll: () => [],
+      createElement: tag => element('created-' + elements.size + '-' + tag), activeElement: null },
+    window: { confirm: () => true },
+    fetch(url, options) {
+      calls.push({ url, options });
+      if (url === '/api/status') return Promise.reject(new Error('offline fixture'));
+      if (url.startsWith('/api/canvas?id=')) return Promise.resolve({
+        ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ ok: true, item: savedItem }))
+      });
+      return Promise.resolve({ ok: true, status: 200, text: () =>
+        Promise.resolve('{"ok":true,"action":"test","canvas":{"capacity":6,"slots":[]}}') });
+    },
+    setTimeout() {}, clearTimeout() {}, setInterval() {}, Date, console
+  };
+  vm.runInNewContext(script, context, { filename: 'web_ui.h script' });
+  return { element, calls, ui: context.ui, setItem: item => { savedItem = item; } };
+}
+function posted(calls) {
+  return calls.filter(c => c.options && c.options.method === 'POST')
+    .map(c => ({ url: c.url, body: JSON.parse(c.options.body) }));
+}
+function settle() { return new Promise(resolve => setImmediate(resolve)); }
+
+test('wire format has row-major MSB-first pixels and rejects invalid input', () => {
+  const d = dashboard();
+  const pixels = Array(256).fill(0);
+  pixels[0] = 1; pixels[255] = 1;
+  const hex = '8' + '0'.repeat(62) + '1';
+  assert.equal(d.ui.encodePixels(pixels), hex);
+  assert.deepEqual(Array.from(d.ui.decodePixels(hex.toUpperCase())), pixels);
+  assert.equal(d.ui.decodePixels('0'.repeat(63)), null);
+  assert.equal(d.ui.decodePixels('g'.repeat(64)), null);
+});
+
+test('drag interpolates, erase and undo restore the drawing', () => {
+  const d = dashboard(), editor = d.element('pixelEditor');
+  const event = (x, y) => ({ clientX: x * 20 + 10, clientY: y * 20 + 10,
+    pointerId: 1, preventDefault() {} });
+  editor.handlers.pointerdown(event(0, 0));
+  editor.handlers.pointermove(event(4, 4));
+  editor.handlers.pointerup();
+  for (let i = 0; i <= 4; i++) assert.equal(d.ui.pixels()[i * 17], 1);
+  d.element('pixelOff').handlers.click();
+  editor.handlers.pointerdown(event(2, 2)); editor.handlers.pointerup();
+  assert.equal(d.ui.pixels()[34], 0);
+  d.element('pixelUndo').handlers.click();
+  assert.equal(d.ui.pixels()[34], 1);
+  d.element('pixelInvert').handlers.click();
+  assert.equal(d.ui.pixels()[34], 0);
+  d.element('pixelClear').handlers.click();
+  assert.ok(Array.from(d.ui.pixels()).every(p => p === 0));
+  d.element('pixelUndo').handlers.click();
+  assert.equal(d.ui.pixels()[0], 0);
+  assert.equal(d.ui.pixels()[1], 1);
+});
+
+test('save validates names and preview uses the current drawing', async () => {
+  const d = dashboard();
+  d.element('pixelSlot').value = '2';
+  d.element('pixelName').value = '🙂';
+  d.element('pixelSave').handlers.click();
+  assert.equal(posted(d.calls).length, 0);
+  d.element('pixelName').value = 'Star';
+  d.element('pixelSave').handlers.click();
+  d.element('pixelShow').handlers.click();
+  d.element('pixelHide').handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [
+    { url: '/api/canvas', body: { action: 'save', id: 2, name: 'Star', data: '0'.repeat(64) } },
+    { url: '/api/canvas', body: { action: 'preview', data: '0'.repeat(64) } },
+    { url: '/api/canvas', body: { action: 'hide' } }
+  ]);
+});
+
+test('saved slots can be loaded and deleted', async () => {
+  const d = dashboard(), data = '8' + '0'.repeat(63);
+  d.ui.updatePixelSlots({ capacity: 6, slots: [{ id: 3, name: 'Corner', data }] });
+  d.setItem({ id: 3, name: 'Corner', type: 'pixel', data });
+  d.element('pixelSlot').value = '3';
+  d.element('pixelLoad').handlers.click();
+  await settle();
+  assert.equal(d.ui.pixels()[0], 1);
+  assert.equal(d.element('pixelName').value, 'Corner');
+  d.element('pixelDelete').handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [{ url: '/api/canvas', body: { action: 'delete', id: 3 } }]);
+});
+
