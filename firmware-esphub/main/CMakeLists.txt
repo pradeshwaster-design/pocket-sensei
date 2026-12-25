@@ -10,6 +10,7 @@ idf_component_register(
        "${POCKET_SENSEI_SRC}/focus.cpp"
        "${POCKET_SENSEI_SRC}/pixel_canvas.cpp"
        "${POCKET_SENSEI_SRC}/desk_ui.cpp"
+       "${POCKET_SENSEI_SRC}/reminders.cpp"
        "${POCKET_SENSEI_SRC}/net_worker.cpp"
        "${POCKET_SENSEI_SRC}/serial_out.cpp"
   INCLUDE_DIRS "."

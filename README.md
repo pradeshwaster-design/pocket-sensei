@@ -12,6 +12,9 @@ for the gesture guide and preferences.
 **v0.8 navigation** adds a clock-screen shortcut to tools and a setup portal
 guide on the device and dashboard.
 
+**v0.9 controls** add saved brightness levels, rock paper scissors and quick
+reminders for water, breaks and study. See [Pocket Tools](docs/POCKET_TOOLS.md).
+
 A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, WiFi-powered clock and weather, and a built-in web dashboard, housed in a 3D-printed body.
 
 ## Features
@@ -34,7 +37,7 @@ A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, WiF
 - **Serial test CLI** — exercise expressions, events, night mode, weather icons, mood/bond and more over USB (type `help`)
 - **Focus tools** — Pomodoro cycles, a countdown timer and up to four daily or weekly alarms, with OLED, dashboard and serial controls. See [docs/FOCUS.md](docs/FOCUS.md).
 - **Pixel Canvas** — Draw 16×16 art or convert 128×64 monochrome photos, save them in up to 128 logical slots and browse them on the OLED. Actual capacity depends on free device storage. See [docs/PIXEL_CANVAS.md](docs/PIXEL_CANVAS.md).
-- **Pocket Tools** — Open the touch menu for timers, saved images, coin flips and dice. Dashboard controls are also available. See [docs/POCKET_TOOLS.md](docs/POCKET_TOOLS.md).
+- **Pocket Tools** — Open the touch menu for timers, saved images, coin flips, dice, rock paper scissors and reminders. Dashboard controls are also available. See [docs/POCKET_TOOLS.md](docs/POCKET_TOOLS.md).
 - **Power saving** — OLED sleeps after 2 minutes of inactivity and wakes on touch with a stretch; the waking tap does not toggle screens
 - **Web dashboard** — open `http://pocket-sensei.local/` (mDNS) or the board's IP: live OLED preview, status tiles, all 37 expressions + Next/Auto, mood/bond sliders, night/sleep/wake/event/weather/reset controls, a 15-gesture touch simulator and a WiFi setup card. Self-contained page (no CDN, no external fonts), ASCII-only, works offline on your LAN
 - **REST API** — JSON endpoints for state, expressions, mood/bond, gestures, events, night/sleep, weather refresh, WiFi scan and the setup portal; see [docs/WEB_API.md](docs/WEB_API.md)

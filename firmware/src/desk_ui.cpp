@@ -2,31 +2,38 @@
 #include "pixel_canvas.h"
 #include "focus.h"
 #include "face.h"
+#include "reminders.h"
 #include <Preferences.h>
 #include <esp_random.h>
 #include <string.h>
 
 namespace {
 enum Page { HOME, TIMER, DURATION, CUSTOM, CANVASES, ART, COIN, DICE, SIDES,
-            FAVORITES, SETTINGS, GUIDE, SPEED, CONFIRM, PORTAL };
+            FAVORITES, SETTINGS, GUIDE, SPEED, CONFIRM, PORTAL, RPS, BRIGHTNESS,
+            REMINDERS, REMINDER_DETAIL, REMINDER_INTERVAL, REMINDER_CUSTOM, RPS_RESULT };
 Page page = HOME;
 Preferences prefs;
 bool ready = false, hints = true, seen = false, playing = false, fromFavorites = false;
 uint8_t favorites[(CANVAS_SLOTS + 7) / 8] = {};
 char companion[17] = "Sensei";
 int indexNow = 0, sides = 6, value = 0, artId = 0, minutes = 10, lastHome = 0, slideSec = 5;
+int brightness = 75, rps = 1, rpsPlayer = 0, reminderId = 0, reminderMinutes = 25;
 unsigned long rolledAt = 0, changedAt = 0, slideAt = 0, feedbackAt = 0;
 enum Pending { RESET, START_TIMER, START_POMODORO };
 Pending pending = RESET;
 Page cancelPage = TIMER;
 int pendingMinutes = 0;
 const char* feedback = "";
-const char* homeItems[] = { "Timer", "Gallery", "Coin flip", "Dice", "Settings", "Face" };
+const char* homeItems[] = { "Timer", "Gallery", "Coin flip", "Dice", "Settings", "Rock paper scissors", "Reminders", "Face" };
 const char* timerItems[] = { "Set timer", "Pause / resume", "Reset timer", "Pomodoro", "View timer" };
-const char* settingsItems[] = { "Touch guide", "Setup portal", "Toggle hints", "Slide speed", "Back" };
+const char* settingsItems[] = { "Touch guide", "Setup portal", "Brightness", "Toggle hints", "Slide speed", "Back" };
 const int durations[] = { 5, 10, 15, 25, 45, 60, 90, 120, 180, 0 };
 const int dieSides[] = { 4, 6, 8, 10, 12, 20, 100 };
 const int speeds[] = { 3, 5, 10, 30 };
+const int levels[] = { 25, 50, 75, 100 };
+const int contrasts[] = { 64, 128, 180, 255 };
+const int reminderIntervals[] = { 5, 10, 15, 25, 30, 45, 60, 90, 120, 180, 0 };
+const char* rpsNames[] = { "Rock", "Paper", "Scissors" };
 char label[32];
 char artCaption[32];
 char portalSsid[33] = "Pocket-Sensei-Setup", portalIp[20] = "192.168.4.1";
@@ -40,6 +47,12 @@ uint32_t rollBelow(uint32_t n) {
 void go(Page p) {
   page = p; indexNow = p == HOME ? lastHome : 0; changedAt = millis();
   if (p == SPEED) for (int i=0; i<countOf(speeds); ++i) if (speeds[i] == slideSec) indexNow = i;
+  if (p == BRIGHTNESS) for (int i=0; i<countOf(levels); ++i) if (levels[i] == brightness) indexNow = i;
+  if (p == REMINDER_INTERVAL) {
+    ReminderState s; reminderGet(reminderId, s);
+    indexNow = countOf(reminderIntervals)-1;
+    for (int i=0; i<countOf(reminderIntervals)-1; ++i) if (reminderIntervals[i] == s.minutes) indexNow = i;
+  }
   if (p == DURATION) {
     FocusSnapshot s; focusSnapshot(millis(), s);
     int last = s.kind == FOCUS_KIND_TIMER && s.totalMs ? s.totalMs / 60000UL : focusSettings().timerMin;
@@ -61,7 +74,7 @@ int artCount(bool onlyFavorites) {
   return n;
 }
 void rememberHome() {
-  if (indexNow >= 5 || lastHome == indexNow) return;
+  if (indexNow >= 7 || lastHome == indexNow) return;
   lastHome = indexNow;
   if (ready) prefs.putUChar("home", lastHome);
 }
@@ -111,6 +124,13 @@ void icon(int which, int x, int y) {
       }
       oled.drawLine(x-8,y-8,x-10,y-10); oled.drawLine(x+8,y+8,x+10,y+10);
       oled.drawLine(x+8,y-8,x+10,y-10); oled.drawLine(x-8,y+8,x-10,y+10); break;
+    case 5: // rock, paper and scissors
+      oled.drawRFrame(x-13,y-9,13,18,3); oled.drawLine(x+1,y-8,x+12,y+8);
+      oled.drawLine(x+1,y+8,x+12,y-8); oled.drawCircle(x+1,y-8,3);
+      oled.drawCircle(x+1,y+8,3); break;
+    case 6: // bell
+      oled.drawCircle(x,y-3,8); oled.drawBox(x-9,y-2,18,4);
+      oled.drawHLine(x-12,y+3,24); oled.drawDisc(x,y+7,3); break;
     default: // face
       oled.drawRFrame(x-15,y-10,30,20,6); oled.drawDisc(x-6,y-2,2); oled.drawDisc(x+6,y-2,2);
       oled.drawLine(x-4,y+4,x+4,y+4); break;
@@ -121,11 +141,14 @@ void icon(int which, int x, int y) {
 void deskBegin() {
   ready = prefs.begin("sensei-ui", false);
   if (!ready) return;
-  lastHome = prefs.getUChar("home", 0); if (lastHome >= 5) lastHome = 0;
+  lastHome = prefs.getUChar("home", 0); if (lastHome >= 7) lastHome = 0;
   seen = prefs.getBool("seen", false); hints = prefs.getBool("hints", true);
   slideSec = prefs.getUChar("speed", 5);
   bool valid = false; for (int s : speeds) if (s == slideSec) valid = true;
   if (!valid) slideSec = 5;
+  brightness = prefs.getUChar("bright", 75);
+  valid = false; for (int l : levels) if (l == brightness) valid = true;
+  if (!valid) brightness = 75;
   String name = prefs.getString("name", "Sensei");
   if (name.length() && name.length() <= 16) name.toCharArray(companion, sizeof(companion));
   if (prefs.getBytesLength("favorites") == sizeof(favorites)) prefs.getBytes("favorites", favorites, sizeof(favorites));
@@ -133,6 +156,26 @@ void deskBegin() {
 const char* deskName() { return companion; }
 int deskSlideSeconds() { return slideSec; }
 bool deskHints() { return hints; }
+int deskBrightnessPercent() { return brightness; }
+int deskBrightness() {
+  for (int i=0; i<countOf(levels); ++i) if (levels[i] == brightness) return contrasts[i];
+  return 180;
+}
+bool deskSetBrightness(int percent) {
+  if (!ready) return false;
+  for (int l : levels) if (l == percent) {
+    if (prefs.putUChar("bright", percent) != sizeof(uint8_t)) return false;
+    brightness = percent; return true;
+  }
+  return false;
+}
+int deskRpsValue() { return rps; }
+int deskRpsPlayer() { return rpsPlayer; }
+int deskRpsOutcome() { return (rpsPlayer - rps + 3) % 3; }
+bool deskPlayRps(int choice) {
+  if (choice < 0 || choice > 2) return false;
+  rpsPlayer = choice; rps = rollBelow(3); go(RPS_RESULT); return true;
+}
 bool deskUpdateSettings(const char* name, int seconds, bool showHints) {
   if (!ready || !name || !*name || strlen(name) > 16) return false;
   for (const char* p = name; *p; ++p) if ((unsigned char)*p < 32 || (unsigned char)*p >= 127) return false;
@@ -172,13 +215,16 @@ void deskOpen(const char* target) {
   else if (!strcmp(target, "canvas")) go(CANVASES);
   else if (!strcmp(target, "coin")) { go(COIN); deskRoll(); }
   else if (!strcmp(target, "dice")) { go(DICE); deskRoll(); }
+  else if (!strcmp(target, "rps")) go(RPS);
+  else if (!strcmp(target, "reminders")) go(REMINDERS);
   else if (!strcmp(target, "settings")) go(SETTINGS);
   else if (!strcmp(target, "help") || (!seen && !strcmp(target, "home"))) go(GUIDE);
   else go(HOME);
 }
 const char* deskPage() {
   const char* names[] = { "home", "timer", "duration", "custom", "canvases", "art", "coin", "dice",
-                          "sides", "favorites", "settings", "guide", "speed", "confirm", "portal" };
+                          "sides", "favorites", "settings", "guide", "speed", "confirm", "portal",
+                          "rps", "brightness", "reminders", "reminder-detail", "reminder-interval", "reminder-custom", "rps-result" };
   return names[page];
 }
 int deskIndex() { return indexNow; }
@@ -189,12 +235,17 @@ int deskMinutes() { return minutes; }
 bool deskSlideshow() { return playing; }
 int deskCount() {
   switch (page) {
-    case HOME: return 6;
+    case HOME: return 8;
     case TIMER: return countOf(durations) ? 5 : 0;
     case DURATION: return countOf(durations);
     case SIDES: return countOf(dieSides);
     case SPEED: return countOf(speeds);
-    case SETTINGS: return 5;
+    case SETTINGS: return 6;
+    case BRIGHTNESS: return countOf(levels);
+    case REMINDERS: return REMINDER_COUNT;
+    case REMINDER_DETAIL: return 3;
+    case REMINDER_INTERVAL: return countOf(reminderIntervals);
+    case RPS: return 3;
     case PORTAL: return portalOn ? 2 : 1;
     case CONFIRM: return 2;
     case CANVASES: return 2 + artCount(false);
@@ -208,6 +259,21 @@ const char* deskItem(int i) {
     case HOME: return homeItems[i];
     case TIMER: return timerItems[i];
     case SETTINGS: return settingsItems[i];
+    case BRIGHTNESS: snprintf(label,sizeof(label),"%d%% %s",levels[i],levels[i]==brightness ? "*" : ""); return label;
+    case REMINDERS: {
+      ReminderState s; reminderGet(i,s);
+      snprintf(label,sizeof(label),"%s  %s",reminderName(i),s.enabled ? "On" : "Off"); return label;
+    }
+    case REMINDER_DETAIL: {
+      ReminderState s; reminderGet(reminderId,s);
+      if (i == 0) return s.enabled ? "Turn off" : "Turn on";
+      if (i == 2) return "Back";
+      snprintf(label,sizeof(label),"Interval: %d min",s.minutes); return label;
+    }
+    case REMINDER_INTERVAL:
+      if (!reminderIntervals[i]) return "Custom minutes";
+      snprintf(label,sizeof(label),"%d min",reminderIntervals[i]); return label;
+    case RPS: return rpsNames[i];
     case DURATION:
       if (!durations[i]) return "Custom minutes";
       snprintf(label,sizeof(label),"%d min",durations[i]); return label;
@@ -240,7 +306,9 @@ void deskNext() {
   int count = deskCount();
   if (count) { indexNow = (indexNow + 1) % count; changedAt = millis(); }
   else if (page == CUSTOM) minutes = minutes % 180 + 1;
+  else if (page == REMINDER_CUSTOM) reminderMinutes = reminderMinutes % REMINDER_MAX_MIN + 1;
   else if (page == COIN || page == DICE) deskRoll();
+  else if (page == RPS_RESULT) go(RPS);
   else if (page == ART) {
     int id = artId;
     for (int n = 0; n < CANVAS_SLOTS; ++n) {
@@ -279,6 +347,8 @@ DeskResult deskSelect() {
       else if (indexNow == 2) { go(COIN); deskRoll(); }
       else if (indexNow == 3) go(SIDES);
       else if (indexNow == 4) go(SETTINGS);
+      else if (indexNow == 5) go(RPS);
+      else if (indexNow == 6) go(REMINDERS);
       else return DESK_EXIT;
       break;
     case TIMER:
@@ -312,13 +382,43 @@ DeskResult deskSelect() {
       break;
     case SIDES: sides = dieSides[indexNow]; go(DICE); deskRoll(); break;
     case COIN: case DICE: deskRoll(); break;
+    case RPS: deskPlayRps(indexNow); break;
+    case RPS_RESULT: go(RPS); break;
     case SETTINGS:
       if (indexNow == 0) go(GUIDE);
       else if (indexNow == 1) return DESK_OPEN_PORTAL;
-      else if (indexNow == 2) { if (deskUpdateSettings(companion,slideSec,!hints)) message(hints ? "Hints on" : "Hints off"); }
-      else if (indexNow == 3) go(SPEED);
+      else if (indexNow == 2) go(BRIGHTNESS);
+      else if (indexNow == 3) { if (deskUpdateSettings(companion,slideSec,!hints)) message(hints ? "Hints on" : "Hints off"); }
+      else if (indexNow == 4) go(SPEED);
       else go(HOME);
       break;
+    case BRIGHTNESS:
+      if (deskSetBrightness(levels[indexNow])) { go(SETTINGS); message("Brightness saved"); return DESK_BRIGHTNESS; }
+      message("Could not save"); break;
+    case REMINDERS: reminderId = indexNow; go(REMINDER_DETAIL); break;
+    case REMINDER_DETAIL: {
+      ReminderState s; reminderGet(reminderId, s);
+      if (indexNow == 0) {
+        if (reminderSet(reminderId,!s.enabled,s.minutes,now)) message(s.enabled ? "Reminder off" : "Reminder on");
+        else message("Could not save");
+      } else if (indexNow == 1) go(REMINDER_INTERVAL);
+      else go(REMINDERS);
+      break;
+    }
+    case REMINDER_INTERVAL: {
+      ReminderState s; reminderGet(reminderId, s);
+      if (!reminderIntervals[indexNow]) { reminderMinutes = s.minutes; go(REMINDER_CUSTOM); }
+      else if (reminderSet(reminderId,s.enabled,reminderIntervals[indexNow],now)) {
+        go(REMINDER_DETAIL); message("Interval saved");
+      } else message("Could not save");
+      break;
+    }
+    case REMINDER_CUSTOM: {
+      ReminderState s; reminderGet(reminderId, s);
+      if (reminderSet(reminderId,s.enabled,reminderMinutes,now)) { go(REMINDER_DETAIL); message("Interval saved"); }
+      else message("Could not save");
+      break;
+    }
     case PORTAL:
       if (!portalOn) return DESK_OPEN_PORTAL;
       if (indexNow == 1) return DESK_CLOSE_PORTAL;
@@ -333,13 +433,17 @@ DeskResult deskSelect() {
 DeskResult deskBack() {
   switch (page) {
     case HOME: return DESK_EXIT;
-    case TIMER: case CANVASES: case COIN: case SIDES: case SETTINGS: go(HOME); break;
+    case TIMER: case CANVASES: case COIN: case SIDES: case SETTINGS: case RPS: case REMINDERS: go(HOME); break;
+    case RPS_RESULT: go(RPS); break;
     case DURATION: go(TIMER); break;
     case CUSTOM: go(DURATION); break;
     case ART: go(fromFavorites ? FAVORITES : CANVASES); break;
     case FAVORITES: go(CANVASES); break;
     case DICE: go(SIDES); break;
-    case SPEED: go(SETTINGS); break;
+    case SPEED: case BRIGHTNESS: go(SETTINGS); break;
+    case REMINDER_DETAIL: go(REMINDERS); break;
+    case REMINDER_INTERVAL: go(REMINDER_DETAIL); break;
+    case REMINDER_CUSTOM: go(REMINDER_INTERVAL); break;
     case CONFIRM: go(cancelPage); break;
     case PORTAL: go(SETTINGS); break;
     case GUIDE: markSeen(); go(HOME); break;
@@ -362,8 +466,8 @@ void deskRender(unsigned long now) {
     if (now - changedAt < 150) x += (int)((150-(now-changedAt))/25);
     icon(indexNow,x,25);
     centered(47,homeItems[indexNow]);
-    for (int i=0;i<6;++i) {
-      int dx=44+i*8;
+    for (int i=0;i<8;++i) {
+      int dx=36+i*8;
       if (i == indexNow) oled.drawDisc(dx,53,2); else oled.drawCircle(dx,53,2);
     }
     if (hints) centered(64,"Tap next  2x open");
@@ -389,6 +493,20 @@ void deskRender(unsigned long now) {
       centered(43,"2x to close");
     }
     centered(63,portalOn ? "Tap options  Hold back" : "Hold: back");
+  } else if (page == RPS_RESULT) {
+    centered(8,"RPS RESULT");
+    int x=64, y=23;
+    if (rps == 0) {
+      oled.drawRFrame(x-13,y-11,26,23,5); oled.drawHLine(x-8,y-5,16);
+    } else if (rps == 1) {
+      oled.drawFrame(x-10,y-12,20,25); oled.drawHLine(x-6,y-5,12); oled.drawHLine(x-6,y,12);
+    } else {
+      oled.drawCircle(x-7,y+6,4); oled.drawCircle(x+7,y+6,4);
+      oled.drawLine(x-5,y+2,x+7,y-11); oled.drawLine(x+5,y+2,x-7,y-11);
+    }
+    char result[28]; snprintf(result,sizeof(result),"You: %s",rpsNames[rpsPlayer]); centered(43,result);
+    snprintf(result,sizeof(result),"Sensei: %s",rpsNames[rps]); centered(52,result);
+    centered(63,deskRpsOutcome() == 0 ? "Draw" : deskRpsOutcome() == 1 ? "You win!" : "Sensei wins");
   } else if (page == COIN || page == DICE) {
     centered(8,page == COIN ? "COIN FLIP" : "DICE ROLL");
     bool rolling = now - rolledAt < 650;
@@ -404,15 +522,18 @@ void deskRender(unsigned long now) {
       char die[12]; snprintf(die,sizeof(die),"D%d",sides); oled.drawStr(94,31,die);
     }
     if (hints) centered(62,"Tap again  Hold back");
-  } else if (page == CUSTOM) {
-    centered(9,"CUSTOM TIMER");
-    char buf[24]; snprintf(buf,sizeof(buf),"%d min",minutes);
+  } else if (page == CUSTOM || page == REMINDER_CUSTOM) {
+    centered(9,page == CUSTOM ? "CUSTOM TIMER" : "REMINDER INTERVAL");
+    char buf[24]; snprintf(buf,sizeof(buf),"%d min",page == CUSTOM ? minutes : reminderMinutes);
     oled.setFont(u8g2_font_10x20_tf); centered(35,buf); oled.setFont(u8g2_font_5x8_tf);
-    centered(51,"Tap +1 minute"); if (hints) centered(63,"2x start  Hold back");
+    centered(51,"Tap +1 minute"); if (hints) centered(63,page == CUSTOM ? "2x start  Hold back" : "2x save  Hold back");
   } else {
     const char* title = page == TIMER ? "TIMER" : page == DURATION ? "DURATION" :
       page == CANVASES ? "GALLERY" : page == FAVORITES ? "FAVORITES" :
       page == SETTINGS ? "SETTINGS" : page == SPEED ? "SLIDE SPEED" :
+      page == BRIGHTNESS ? "BRIGHTNESS" : page == REMINDERS ? "REMINDERS" :
+      page == REMINDER_DETAIL ? reminderName(reminderId) :
+      page == REMINDER_INTERVAL ? "REMINDER INTERVAL" : page == RPS ? "YOUR MOVE" :
       page == CONFIRM ? (pending == RESET ? "RESET TIMER?" : "REPLACE TIMER?") : "DICE SIZE";
     oled.drawStr(2,8,title); oled.drawHLine(0,10,128);
     int n = deskCount();

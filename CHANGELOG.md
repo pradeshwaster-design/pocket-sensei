@@ -3,6 +3,18 @@
 The main branch preserves the original project commits followed by the
 numbered releases below. Each release is tagged for easy checkout.
 
+## v0.9.0 — Brightness, rock paper scissors and reminders
+
+- Added four saved OLED brightness levels in device Settings and dashboard Settings.
+- Added a rock-paper-scissors game with a player move, Sensei's move and a result.
+- Added independent water, break and study reminders with saved intervals,
+  touch controls and dashboard controls. Tap to dismiss or hold to snooze for five minutes.
+- Reminders restart their interval after a reboot and wait for active tool
+  screens and timer rings to finish. They can wake the sleeping display.
+- Both firmware targets built and 20 dashboard tests passed. This release
+  awaits a device installation and physical touch verification. v0.8.0 was
+  installed and reported online for the owner's preceding test.
+
 ## v0.8.0 — Easier menu entry and setup guide
 
 - Tap the face to open the clock, then hold for one second to open tools.

@@ -57,6 +57,36 @@ function posted(calls) {
 }
 function settle() { return new Promise(resolve => setImmediate(resolve)); }
 
+test('brightness and rock paper scissors send the selected values', async () => {
+  const d = dashboard();
+  d.element('prefBrightness').value = '50';
+  d.element('saveBrightness').handlers.click();
+  d.element('playScissors').handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [
+    { url: '/api/desk', body: { action: 'brightness', value: 50 } },
+    { url: '/api/desk', body: { action: 'play', choice: 2 } }
+  ]);
+  d.element('prefBrightness').value = '13';
+  d.element('saveBrightness').handlers.click();
+  await settle();
+  assert.equal(posted(d.calls).length, 2);
+});
+
+test('reminders validate intervals and save independent settings', async () => {
+  const d = dashboard();
+  d.element('remWaterMin').value = '181';
+  d.element('remWaterSave').handlers.click();
+  assert.equal(posted(d.calls).length, 0);
+  d.element('remWaterMin').value = '35';
+  d.element('remWaterOn').checked = true;
+  d.element('remWaterSave').handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [
+    { url: '/api/reminders', body: { id: 'water', enabled: true, minutes: 35 } }
+  ]);
+});
+
 test('wire format has row-major MSB-first pixels and rejects invalid input', () => {
   const d = dashboard();
   const pixels = Array(256).fill(0);

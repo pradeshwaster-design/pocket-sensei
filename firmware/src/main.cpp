@@ -1,5 +1,5 @@
 // =====================================================
-// Pocket Sensei - firmware 0.8.0
+// Pocket Sensei - firmware 0.9.0
 // ESP32-C3 desk companion
 //
 // Hardware:
@@ -67,6 +67,7 @@
 #include "focus.h"
 #include "pixel_canvas.h"
 #include "desk_ui.h"
+#include "reminders.h"
 #include "net_worker.h"
 #include "serial_out.h"
 #include "web_ui.h"
@@ -113,12 +114,11 @@ const unsigned long WEATHER_REACTION_MS = 6000;
 const unsigned long BLINK_CLOSE_MS     = 70;
 const unsigned long BLINK_OPEN_MS      = 130;
 const unsigned long MOOD_DECAY_MS      = 300000; // 5 min
-const int BRIGHT_NORMAL = 180;
 const int BRIGHT_NIGHT  = 90;
 
 // Phase 2: web dashboard, mDNS and WiFi setup portal
 #ifndef POCKET_SENSEI_VERSION
-#define POCKET_SENSEI_VERSION "0.8.0"   // EspHub build passes its version.txt value
+#define POCKET_SENSEI_VERSION "0.9.0"   // EspHub build passes its version.txt value
 #endif
 const char* const FW_VERSION = POCKET_SENSEI_VERSION;
 const char* const MDNS_HOST = "pocket-sensei";              // http://pocket-sensei.local/
@@ -130,12 +130,14 @@ const uint8_t SCAN_LIST_MAX = 12;
 // =====================================
 // STATE
 // =====================================
-enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1, SCREEN_TIMER = 2, SCREEN_CANVAS = 3, SCREEN_DESK = 4 };
+enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1, SCREEN_TIMER = 2, SCREEN_CANVAS = 3, SCREEN_DESK = 4, SCREEN_REMINDER = 5 };
 
 ScreenMode screenMode = SCREEN_FACE;
 bool sleeping = false;
 bool nightScreen = false;
 bool nightForced = false;
+int activeReminder = -1;
+uint32_t reminderShownAt = 0;
 
 // touch gestures: TTP223 edges are timestamped in an ISR ring buffer, so
 // short taps and taps during OLED/network stalls are never lost.
@@ -609,7 +611,7 @@ void enterNightScreen(bool forced) {
   if (sleeping) { sleeping = false; oled.setPowerSave(0); }
   nightScreen = true;
   if (forced) nightForced = true;
-  oled.setContrast(BRIGHT_NIGHT);
+  oled.setContrast(deskBrightness() < BRIGHT_NIGHT ? deskBrightness() : BRIGHT_NIGHT);
   lastActivity = now;
   Log.printf("Night mode on (%s)\n", forced ? "forced" : "idle at night");
 }
@@ -618,7 +620,7 @@ void exitNightScreen() {
   if (!nightScreen && !nightForced) return;
   nightScreen = false;
   nightForced = false;
-  if (!sleeping) oled.setContrast(BRIGHT_NORMAL);
+  if (!sleeping) oled.setContrast(deskBrightness());
   Log.println("Night mode off");
 }
 
@@ -640,7 +642,7 @@ void enterSleep(const char* reason) {
   nightScreen = false;
   nightForced = false;
   blinkPhase = 0;
-  oled.setContrast(BRIGHT_NORMAL);
+  oled.setContrast(deskBrightness());
   oled.setPowerSave(1);
   Log.printf("Sleeping (%s)\n", reason);
 }
@@ -650,7 +652,7 @@ void wakeUp() {
   unsigned long now = millis();
   sleeping = false;
   oled.setPowerSave(0);
-  oled.setContrast(BRIGHT_NORMAL);
+  oled.setContrast(deskBrightness());
   nightScreen = false;
   nightForced = false;
   // stretch awake: WAKING pose for a moment, then back to idle
@@ -884,14 +886,14 @@ void showExpression(Expression e, const char* source) {
   if (sleeping) {
     sleeping = false;
     oled.setPowerSave(0);
-    oled.setContrast(BRIGHT_NORMAL);
+    oled.setContrast(deskBrightness());
     nightScreen = false;
     nightForced = false;
   }
   if (nightScreen || nightForced) {
     nightScreen = false;
     nightForced = false;
-    oled.setContrast(BRIGHT_NORMAL);
+    oled.setContrast(deskBrightness());
   }
   holdForever = true;
   holdUntil = 0;
@@ -924,11 +926,11 @@ void resumeAuto() {
   if (sleeping) {
     sleeping = false;
     oled.setPowerSave(0);
-    oled.setContrast(BRIGHT_NORMAL);
+    oled.setContrast(deskBrightness());
   }
   nightScreen = false;
   nightForced = false;
-  oled.setContrast(BRIGHT_NORMAL);
+  oled.setContrast(deskBrightness());
   holdForever = false;
   holdUntil = 0;
   reactionUntil = 0;
@@ -1187,6 +1189,8 @@ void applyDeskResult(DeskResult result) {
   deskTapCount = 0;
   if (result == DESK_EXIT) screenMode = SCREEN_FACE;
   if (result == DESK_SHOW_TIMER) focusShowTimerScreen(millis());
+  if (result == DESK_BRIGHTNESS && !sleeping && !nightScreen && !nightForced)
+    oled.setContrast(deskBrightness());
   if (result == DESK_OPEN_PORTAL) {
     startPortal("device settings", false);
     String ip = portalActive ? WiFi.softAPIP().toString() : String("");
@@ -1251,6 +1255,8 @@ void onTouchPress(uint32_t ts) {
     return;
   }
 
+  if (screenMode == SCREEN_REMINDER && !focusTouchContext()) return;
+
   if (screenMode == SCREEN_CANVAS && !focusTouchContext()) {
     screenMode = SCREEN_FACE;
     lastFrame = 0;
@@ -1283,6 +1289,13 @@ void onTouchRelease(uint32_t ts) {
   if (gestureConsumed) {
     gestureConsumed = false;
     return;                      // consumed by wake / night exit
+  }
+
+  if (screenMode == SCREEN_REMINDER && !focusTouchContext()) {
+    if (duration >= LONG_PRESS_MS) reminderSnooze(activeReminder, ts);
+    activeReminder = -1; screenMode = SCREEN_FACE;
+    lastActivity = ts; lastFrame = 0;
+    return;
   }
 
   if (screenMode == SCREEN_DESK && !focusTouchContext()) {
@@ -1442,6 +1455,7 @@ void onTouchRelease(uint32_t ts) {
 void serviceTouchHolds(unsigned long now) {
   if (!touchDown || gestureConsumed || sleeping) return;
   if (screenMode == SCREEN_DESK && !focusTouchContext()) return;
+  if (screenMode == SCREEN_REMINDER && !focusTouchContext()) return;
   unsigned long held = now - touchDownAt;
 
   // timer / ring screens: holding for LONG_PRESS_MS resets (or snoozes an alarm)
@@ -1948,7 +1962,7 @@ void setNightForced(bool on) {
     if (nightScreen || nightForced) {
       nightScreen = false;
       nightForced = false;
-      if (!sleeping) oled.setContrast(BRIGHT_NORMAL);
+      if (!sleeping) oled.setContrast(deskBrightness());
       Log.println("Night mode off");
     } else {
       Log.println("Night mode already off");
@@ -2000,6 +2014,7 @@ static const char* timerScreenName() {
   if (focusAlarmRinging()) return "ALARM";
   if (nightScreen) return "NIGHT";
   if (screenMode == SCREEN_TIMER || focusRingActive()) return "TIMER";
+  if (screenMode == SCREEN_REMINDER) return "REMINDER";
   if (screenMode == SCREEN_DESK) return "TOOLS";
   if (screenMode == SCREEN_CANVAS) return "CANVAS";
   return screenMode == SCREEN_INFO ? "INFO" : "FACE";
@@ -2967,6 +2982,16 @@ void sendJsonError(int code, const char* msg) {
   sendJsonDoc(doc, code);
 }
 
+void fillRemindersJson(JsonObject out) {
+  JsonArray items = out["items"].to<JsonArray>();
+  for (int i = 0; i < REMINDER_COUNT; ++i) {
+    ReminderState s; reminderGet(i, s);
+    JsonObject item = items.add<JsonObject>();
+    item["id"] = reminderKey(i); item["name"] = reminderName(i);
+    item["enabled"] = s.enabled; item["minutes"] = s.minutes;
+  }
+}
+
 void buildStatusJson(JsonDocument& doc) {
   unsigned long t = millis();
   bool connected = WiFi.status() == WL_CONNECTED;
@@ -2988,11 +3013,13 @@ void buildStatusJson(JsonDocument& doc) {
   const char* screenName;
   if (focusAlarmRinging()) screenName = "alarm";
   else if (nightScreen) screenName = "night";
+  else if (screenMode == SCREEN_REMINDER && !focusRingActive()) screenName = "reminder";
   else if (screenMode == SCREEN_TIMER || focusRingActive()) screenName = "timer";
   else if (screenMode == SCREEN_DESK) screenName = "desk";
   else if (screenMode == SCREEN_CANVAS) screenName = "canvas";
   else screenName = (screenMode == SCREEN_INFO) ? "info" : "face";
   o["screen"] = screenName;
+  if (screenMode == SCREEN_REMINDER && activeReminder >= 0) o["reminder"] = reminderName(activeReminder);
   o["sleeping"] = sleeping;
   o["nightForced"] = nightForced;
   o["nightHour"] = isNightHour();
@@ -3089,6 +3116,10 @@ void buildStatusJson(JsonDocument& doc) {
   desk["name"] = deskName();
   desk["slideSeconds"] = deskSlideSeconds();
   desk["hints"] = deskHints();
+  desk["brightness"] = deskBrightnessPercent();
+  desk["rps"] = deskRpsValue();
+  desk["rpsPlayer"] = deskRpsPlayer(); desk["rpsOutcome"] = deskRpsOutcome();
+  fillRemindersJson(doc["reminders"].to<JsonObject>());
 
   JsonObject d = doc["diag"].to<JsonObject>();
   d["freeHeap"] = ESP.getFreeHeap();
@@ -3602,6 +3633,33 @@ void handleApiCanvasPost() {
 }
 
 // ----- touch tools -----
+void handleApiRemindersGet() {
+  JsonDocument out; out["ok"] = true;
+  fillRemindersJson(out["reminders"].to<JsonObject>());
+  sendJsonDoc(out);
+}
+void handleApiRemindersPost() {
+  JsonDocument doc;
+  if (!parseJsonBody(doc)) { sendJsonError(400, "Expected a JSON object"); return; }
+  JsonObject obj = doc.as<JsonObject>();
+  String key = reqStr(obj, "id");
+  int id = -1;
+  for (int i = 0; i < REMINDER_COUNT; ++i) if (key == reminderKey(i)) id = i;
+  if (id < 0) { sendJsonError(400, "Choose water, break or study"); return; }
+  ReminderState s; reminderGet(id, s);
+  bool enabledOk = false, minutesOk = false;
+  bool enabled = reqBool(obj, "enabled", s.enabled, &enabledOk);
+  long minutes = reqLong(obj, "minutes", s.minutes, &minutesOk);
+  if ((reqHas(obj, "enabled") && !enabledOk) || (reqHas(obj, "minutes") && !minutesOk) ||
+      minutes < 1 || minutes > REMINDER_MAX_MIN) {
+    sendJsonError(400, "Use an enabled value and 1-180 minutes"); return;
+  }
+  if (!reminderSet(id, enabled, minutes, millis())) { sendJsonError(500, "Could not save reminder"); return; }
+  if (!enabled && activeReminder == id && screenMode == SCREEN_REMINDER) {
+    activeReminder = -1; screenMode = SCREEN_FACE; lastFrame = 0; lastActivity = millis();
+  }
+  handleApiRemindersGet();
+}
 void fillDeskJson(JsonObject out) {
   out["visible"] = screenMode == SCREEN_DESK && !focusAlarmRinging() && !focusRingActive();
   out["page"] = deskPage();
@@ -3611,6 +3669,8 @@ void fillDeskJson(JsonObject out) {
   out["minutes"] = deskMinutes(); out["canvasId"] = deskCanvasId();
   out["slideshow"] = deskSlideshow(); out["name"] = deskName();
   out["slideSeconds"] = deskSlideSeconds(); out["hints"] = deskHints();
+  out["brightness"] = deskBrightnessPercent(); out["rps"] = deskRpsValue();
+  out["rpsPlayer"] = deskRpsPlayer(); out["rpsOutcome"] = deskRpsOutcome();
 }
 void handleApiDeskGet() {
   JsonDocument out; out["ok"] = true;
@@ -3626,6 +3686,7 @@ void handleApiDeskPost() {
   if (action == "open") {
     String page = reqStr(obj, "page", "home");
     if (page != "home" && page != "timer" && page != "canvas" && page != "coin" && page != "dice" &&
+        page != "rps" && page != "reminders" &&
         page != "settings" && page != "help") {
       sendJsonError(400, "Unknown tools page"); return;
     }
@@ -3634,6 +3695,13 @@ void handleApiDeskPost() {
       if (!ok || !deskSetSides(sides)) { sendJsonError(400, "Unsupported dice size"); return; }
     }
     openDeskScreen(page.c_str());
+  } else if (action == "play") {
+    bool ok = false; long choice = reqLong(obj, "choice", -1, &ok);
+    if (!ok || choice < 0 || choice > 2) { sendJsonError(400, "Choose rock, paper or scissors"); return; }
+    if (screenMode != SCREEN_DESK || (strcmp(deskPage(), "rps") && strcmp(deskPage(), "rps-result")))
+      openDeskScreen("rps");
+    deskPlayRps(choice);
+    lastActivity = millis(); lastFrame = 0;
   } else if (action == "favorite") {
     bool idOk = false, favOk = false;
     long id = reqLong(obj, "id", 0, &idOk);
@@ -3642,6 +3710,15 @@ void handleApiDeskPost() {
       sendJsonError(400, "Choose an existing slot and a favorite value"); return;
     }
     if (!deskSetFavorite(id, favorite)) { sendJsonError(500, "Could not save favorite"); return; }
+  } else if (action == "brightness") {
+    bool ok = false; long percent = reqLong(obj, "value", 0, &ok);
+    if (!ok || !deskSetBrightness(percent)) { sendJsonError(400, "Choose 25, 50, 75 or 100 percent"); return; }
+    if (!sleeping) {
+      int contrast = deskBrightness();
+      if ((nightScreen || nightForced) && contrast > BRIGHT_NIGHT) contrast = BRIGHT_NIGHT;
+      oled.setContrast(contrast);
+    }
+    lastFrame = 0;
   } else if (action == "settings") {
     bool secOk = false, hintsOk = false;
     String name = reqStr(obj, "name", deskName());
@@ -3672,7 +3749,7 @@ void handleApiDeskPost() {
     else if (action == "select") applyDeskResult(deskSelect());
     else if (action == "back") applyDeskResult(deskBack());
     else if (action == "close") applyDeskResult(DESK_EXIT);
-    else if (action == "roll" && (!strcmp(deskPage(), "coin") || !strcmp(deskPage(), "dice"))) deskRoll();
+    else if (action == "roll" && (!strcmp(deskPage(), "coin") || !strcmp(deskPage(), "dice") || !strcmp(deskPage(), "rps"))) deskRoll();
     else { sendJsonError(400, "Unknown tools action"); return; }
     lastActivity = millis(); lastFrame = 0;
   }
@@ -4114,6 +4191,8 @@ void setupWebServer() {
   webServer.on("/api/canvas", HTTP_POST, handleApiCanvasPost);
   webServer.on("/api/desk", HTTP_GET, handleApiDeskGet);
   webServer.on("/api/desk", HTTP_POST, handleApiDeskPost);
+  webServer.on("/api/reminders", HTTP_GET, handleApiRemindersGet);
+  webServer.on("/api/reminders", HTTP_POST, handleApiRemindersPost);
   webServer.on("/api/alarms", HTTP_GET, handleApiAlarmsGet);
   webServer.on("/api/alarms", HTTP_POST, handleApiAlarmsPost);
   webServer.on("/api/alarms/delete", HTTP_POST, handleApiAlarmDelete);
@@ -4183,11 +4262,12 @@ void setup() {
   focusBegin();          // FocusEngine: load timer settings + daily alarms from NVS
   canvasBegin();
   deskBegin();
+  reminderBegin(millis());
 
   Wire.begin(OLED_SDA, OLED_SCL);
   Wire.setClock(400000);
   oled.begin();
-  oled.setContrast(BRIGHT_NORMAL);
+  oled.setContrast(deskBrightness());
 
   printHelp();
   Log.println("Touch: interrupt ready on GPIO4 (falling/rising edges, 8 ms debounce)");
@@ -4280,6 +4360,21 @@ void loop() {
 
   // focus/timer countdown, phase ring, snooze and daily alarms
   serviceFocus(now);
+  if (screenMode == SCREEN_REMINDER && !touchDown && now - reminderShownAt >= 30000UL) {
+    activeReminder = -1; screenMode = SCREEN_FACE; lastActivity = now; lastFrame = 0;
+  }
+  if (!touchDown && !focusAlarmRinging() && !focusRingActive() &&
+      (sleeping || screenMode == SCREEN_FACE || screenMode == SCREEN_INFO)) {
+    int due = reminderTakeDue(now);
+    if (due >= 0) {
+      if (sleeping) wakeUp();
+      if (nightScreen || nightForced) exitNightScreen();
+      focusClearInputState();
+      tapPending = false; tapCount = 0;
+      activeReminder = due; reminderShownAt = now; screenMode = SCREEN_REMINDER;
+      lastActivity = now; lastFrame = 0;
+    }
+  }
   if (screenMode == SCREEN_DESK && !focusAlarmRinging() && !focusRingActive()) {
     deskTick(now);
     if (deskSlideshow()) lastActivity = now;
@@ -4345,6 +4440,8 @@ void loop() {
         renderNight(now, clockStr.c_str(), ox, oy);
       } else if (timerView) {
         focusRenderScreen(now, clockStr.c_str());
+      } else if (screenMode == SCREEN_REMINDER) {
+        reminderRender(activeReminder);
       } else if (screenMode == SCREEN_DESK) {
         deskRender(now);
       } else if (screenMode == SCREEN_CANVAS) {

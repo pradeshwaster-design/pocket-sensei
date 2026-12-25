@@ -490,7 +490,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
     <section class="card col-12" data-view="tools" id="deskCard">
       <h2>Pocket Tools</h2>
-      <p class="hint">On the device, double-tap, then hold for two seconds and release to open tools. Tap to move, double-tap to select, and hold to go back.</p>
+      <p class="hint">Tap the face, then hold on the info screen to open tools. Tap to move, double-tap to select, and hold to go back.</p>
       <div class="row">
         <button type="button" id="deskHome">Open tools</button>
         <button type="button" id="deskTimer">Timer menu</button>
@@ -501,6 +501,14 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
           <option value="10">D10</option><option value="12">D12</option><option value="20">D20</option><option value="100">D100</option>
         </select></label>
         <button type="button" id="deskDice">Roll dice</button>
+        <button type="button" id="deskRps">Rock paper scissors</button>
+        <button type="button" id="deskReminders">Reminder menu</button>
+      </div>
+      <div class="row">
+        <span>Play rock paper scissors</span>
+        <button type="button" id="playRock">Rock</button>
+        <button type="button" id="playPaper">Paper</button>
+        <button type="button" id="playScissors">Scissors</button>
       </div>
       <div class="row">
         <button type="button" id="deskNext">Next</button>
@@ -510,6 +518,29 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
         <button type="button" id="deskClose">Return to face</button>
       </div>
       <p class="form-note" id="deskStatus">Tools closed.</p>
+    </section>
+
+    <section class="card col-12" data-view="tools" id="reminderCard">
+      <h2>Quick reminders</h2>
+      <p class="hint">Set repeating intervals on the device. Reminders appear on the OLED and can wake it from sleep.</p>
+      <div class="pref-form">
+        <div class="row">
+          <label><input type="checkbox" id="remWaterOn"> Water</label>
+          <label>Minutes <input type="number" id="remWaterMin" min="1" max="180" value="45"></label>
+          <button type="button" id="remWaterSave">Save water</button>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" id="remBreakOn"> Break</label>
+          <label>Minutes <input type="number" id="remBreakMin" min="1" max="180" value="60"></label>
+          <button type="button" id="remBreakSave">Save break</button>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" id="remStudyOn"> Study</label>
+          <label>Minutes <input type="number" id="remStudyMin" min="1" max="180" value="25"></label>
+          <button type="button" id="remStudySave">Save study</button>
+        </div>
+      </div>
+      <p class="form-note">Tap the reminder to dismiss it. Hold to snooze for 5 minutes.</p>
     </section>
 
     <section class="card col-12" data-view="companion">
@@ -607,6 +638,10 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       <h2>Personalize</h2>
       <p class="hint">These preferences are saved on the device.</p>
       <div class="pref-form">
+        <label>OLED brightness
+          <select id="prefBrightness"><option value="25">25% · Low</option><option value="50">50% · Medium</option><option value="75" selected>75% · High</option><option value="100">100% · Maximum</option></select>
+        </label>
+        <button type="button" id="saveBrightness">Save brightness</button>
         <label>Companion name <input id="prefName" type="text" maxlength="16" value="Sensei"></label>
         <label>Slideshow speed
           <select id="prefSpeed"><option value="3">3 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="30">30 seconds</option></select>
@@ -716,6 +751,41 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     var name = $('prefName').value.trim(), seconds = Number($('prefSpeed').value);
     if (!/^[\x20-\x7e]{1,16}$/.test(name)) { showToast('Use 1-16 printable characters for the name', 'err'); return; }
     deskAction({ action: 'settings', name: name, slideSeconds: seconds, hints: $('prefHints').checked });
+  });
+  var brightnessDirty = false, reminderDirty = {}, reminderFields = ['Water', 'Break', 'Study'];
+  $('prefBrightness').addEventListener('change', function () { brightnessDirty = true; });
+  $('saveBrightness').addEventListener('click', function () {
+    var value = Number($('prefBrightness').value);
+    if ([25, 50, 75, 100].indexOf(value) < 0) { showToast('Choose a brightness level', 'err'); return; }
+    deskAction({ action: 'brightness', value: value }).then(function (r) {
+      if (r && r.desk) { brightnessDirty = false; updateDeskCard(r.desk); }
+    });
+  });
+  function updateRemindersCard(data) {
+    if (!data || !data.items) return;
+    data.items.forEach(function (item) {
+      var name = reminderFields.find(function (n) { return n.toLowerCase() === item.id; });
+      if (!name || reminderDirty[name]) return;
+      $('rem' + name + 'On').checked = !!item.enabled;
+      $('rem' + name + 'Min').value = String(item.minutes);
+    });
+  }
+  reminderFields.forEach(function (name) {
+    ['On', 'Min'].forEach(function (field) {
+      $('rem' + name + field).addEventListener('change', function () { reminderDirty[name] = true; });
+      $('rem' + name + field).addEventListener('input', function () { reminderDirty[name] = true; });
+    });
+    $('rem' + name + 'Save').addEventListener('click', function () {
+      var minutes = Number($('rem' + name + 'Min').value);
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 180) {
+        showToast('Use an integer from 1 to 180 minutes', 'err'); return;
+      }
+      act(function () { return post('/api/reminders', {
+        id: name.toLowerCase(), enabled: $('rem' + name + 'On').checked, minutes: minutes
+      }); }, 'Reminder saved').then(function (r) {
+        if (r) { reminderDirty[name] = false; updateRemindersCard(r.reminders); }
+      });
+    });
   });
   $('galleryAll').addEventListener('click', function () { galleryFavorites = false; galleryPage = 0; renderGallery(); });
   $('galleryFavorites').addEventListener('click', function () { galleryFavorites = true; galleryPage = 0; renderGallery(); });
@@ -1238,7 +1308,13 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     c.fillStyle = '#e6f6ff'; c.font = '12px monospace';
     c.fillText('POCKET TOOLS / ' + desk.page.toUpperCase(), 5, 16);
     c.fillRect(0, 21, 256, 1);
-    if (desk.page === 'coin' || desk.page === 'dice') {
+    if (desk.page === 'rps-result') {
+      var moves = ['Rock', 'Paper', 'Scissors'];
+      c.font = '16px monospace';
+      c.fillText('You: ' + moves[desk.rpsPlayer], 12, 48);
+      c.fillText('Sensei: ' + moves[desk.rps], 12, 72);
+      c.fillText(['Draw', 'You win!', 'Sensei wins'][desk.rpsOutcome] || '', 12, 96);
+    } else if (desk.page === 'coin' || desk.page === 'dice') {
       c.font = 'bold 28px monospace';
       var result = desk.page === 'coin' ? (desk.value === 1 ? 'HEADS' : 'TAILS') : 'D' + desk.sides + '  ' + desk.value;
       c.fillText(result, 28, 72);
@@ -1270,6 +1346,12 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       drawCanvasPreview(c, d.canvas && d.canvas.data); return;
     }
     if (d.oled.screen === 'desk' && d.desk) { drawDeskPreview(c, d.desk); return; }
+    if (d.oled.screen === 'reminder') {
+      c.fillStyle = '#e6f6ff'; c.font = '14px monospace';
+      c.fillText('QUICK REMINDER', 8, 20);
+      c.fillText(d.oled.reminder || '', 8, 65);
+      c.fillText('Tap: done  Hold: snooze', 4, 120); return;
+    }
     if (d.oled.screen === 'night') { drawNight(c, d); return; }
     if (d.oled.screen === 'info') { drawInfo(c, d); return; }
     drawFacePreview(c, d, d.oled.target || d.oled.pose);
@@ -1324,6 +1406,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     d.__recvAt = Date.now();
     statusData = d;
     updateDeskCard(d.desk);
+    updateRemindersCard(d.reminders);
     setText('fwBadge', 'v' + d.fw);
     var wifiPill = $('wifiPill');
     if (d.wifi.connected) {
@@ -1654,6 +1737,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   });
   function updateDeskCard(d) {
     if (!d) return;
+    if (!brightnessDirty && d.brightness) $('prefBrightness').value = String(d.brightness);
     if (!prefsLoaded && d.name) {
       $('prefName').value = d.name;
       $('prefSpeed').value = String(d.slideSeconds || 5);
@@ -1663,6 +1747,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     var info = d.visible ? d.page + (d.item ? ' - ' + d.item : '') : 'Tools closed';
     if (d.visible && d.page === 'coin') info += d.value === 1 ? ' - Heads' : ' - Tails';
     if (d.visible && d.page === 'dice') info += ' - D' + d.sides + ': ' + d.value;
+    if (d.visible && d.page === 'rps-result') info += ' - ' + (['Draw', 'You win', 'Sensei wins'][d.rpsOutcome] || '');
     if (d.visible && d.page === 'custom') info += ' - ' + d.minutes + ' min';
     setText('deskStatus', info);
   }
@@ -1674,6 +1759,11 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   $('deskTimer').addEventListener('click', function () { deskAction({ action: 'open', page: 'timer' }); });
   $('deskCanvas').addEventListener('click', function () { deskAction({ action: 'open', page: 'canvas' }); });
   $('deskCoin').addEventListener('click', function () { deskAction({ action: 'open', page: 'coin' }); });
+  $('deskRps').addEventListener('click', function () { deskAction({ action: 'open', page: 'rps' }); });
+  $('deskReminders').addEventListener('click', function () { deskAction({ action: 'open', page: 'reminders' }); });
+  ['Rock', 'Paper', 'Scissors'].forEach(function (move, choice) {
+    $('play' + move).addEventListener('click', function () { deskAction({ action: 'play', choice: choice }); });
+  });
   $('deskDice').addEventListener('click', function () {
     deskAction({ action: 'open', page: 'dice', sides: Number($('deskSides').value) });
   });
