@@ -1,5 +1,5 @@
 // =====================================================
-// Pocket Sensei - firmware 0.9.0
+// Pocket Sensei - firmware 0.9.1
 // ESP32-C3 desk companion
 //
 // Hardware:
@@ -14,7 +14,7 @@
 //     triple; live-escalating rapid taps (4 angry -> 8 furious -> 12 enraged
 //     -> 16 livid) and calm petting (4 cute -> 6 love -> 10 bliss ->
 //     15 euphoric); hold-duration soothing (0.7 s cute -> 2.5 s love ->
-//     5 s bliss -> 8 s euphoric); double tap + 10 s third-press hold = sleep
+//     5 s bliss -> 8 s euphoric); double tap + 6.5 s third-press hold = sleep
 //   - Mood + bond + touch counter persisted in NVS with offline decay
 //   - Night mode (dim moon+stars+clock screen after 20 s idle, 22:00-06:00)
 //   - Special-date overlays (Christmas, New Year, Friday, Monday)
@@ -94,9 +94,8 @@ const unsigned long FRAME_MS_INFO      = 250;
 const unsigned long FRAME_MS_TIMER     = 150;    // countdown + ring pulse
 const unsigned long FRAME_MS_NIGHT     = 150;
 const unsigned long LONG_PRESS_MS      = 700;    // hold this long -> begin hold soothing (cute)
-const unsigned long HOLD_SLEEP_MS      = 10000;  // double tap + hold third press this long -> sleep
+const unsigned long HOLD_SLEEP_MS      = 6500;   // double tap + hold third press this long -> sleep
 const unsigned long SLEEP_ARM_MS       = 350;    // third press after double tap held this long = sleep attempt
-const unsigned long INFO_TOOLS_HOLD_MS = 1000;   // hold on the info screen to open tools
 const unsigned long SOOTH_L2_MS        = 2500;   // held soothing escalates: love
 const unsigned long SOOTH_L3_MS        = 5000;   // bliss
 const unsigned long SOOTH_L4_MS        = 8000;   // euphoric
@@ -118,7 +117,7 @@ const int BRIGHT_NIGHT  = 90;
 
 // Phase 2: web dashboard, mDNS and WiFi setup portal
 #ifndef POCKET_SENSEI_VERSION
-#define POCKET_SENSEI_VERSION "0.9.0"   // EspHub build passes its version.txt value
+#define POCKET_SENSEI_VERSION "0.9.1"   // EspHub build passes its version.txt value
 #endif
 const char* const FW_VERSION = POCKET_SENSEI_VERSION;
 const char* const MDNS_HOST = "pocket-sensei";              // http://pocket-sensei.local/
@@ -169,7 +168,7 @@ LiveKind liveMode = LIVE_NONE;
 int liveTaps = 0, liveLevel = 0;
 uint32_t liveEndAt = 0;
 
-// sleep combo: double tap, then press + hold the third press for 10 s
+// sleep combo: double tap, then hold the third press for 6.5 s
 bool sleepCandidate = false;   // third press is down inside the double-tap window
 bool sleepArmed = false;       // held past SLEEP_ARM_MS, showing SLEEPY + countdown
 int sleepArmLoggedSec = -1;    // last whole second announced during the armed hold
@@ -821,21 +820,11 @@ void drawInfoScreen() {
 
   oled.drawHLine(0, 49, 128);
 
-  // Keep the menu shortcut visible on the clock screen.
-  if (touchDown && !sleepCandidate && !sleepArmed) {
-    unsigned long held = min(millis() - touchDownAt, INFO_TOOLS_HOLD_MS);
-    oled.drawStr(2, 59, "Opening tools...");
-    oled.drawFrame(82, 52, 44, 9);
-    oled.drawBox(84, 54, (int)(40 * held / INFO_TOOLS_HOLD_MS), 5);
-  } else {
-    oled.setFont(u8g2_font_4x6_tf);
-    if (weatherAvailable) {
-      String wt = String(temperature, 1) + "C " + getWeatherText();
-      oled.drawStr(2, 55, wt.c_str());
-    } else oled.drawStr(2, 55, "Weather unavailable");
-    oled.setFont(u8g2_font_5x8_tf);
-    oled.drawStr(2, 63, "Hold 1s: tools");
-  }
+  // Use the full bottom row for the weather.
+  if (weatherAvailable) {
+    String wt = String(temperature, 1) + "C " + getWeatherText();
+    oled.drawStr(2, 62, wt.c_str());
+  } else oled.drawStr(2, 62, "Weather unavailable");
   oled.sendBuffer();
 }
 
@@ -870,7 +859,7 @@ void drawFaceScreen(unsigned long now) {
     unsigned long held = now - touchDownAt;
     ctx.sleepArm = true;
     ctx.sleepProgress = (held >= HOLD_SLEEP_MS) ? 1.0f : (float)held / (float)HOLD_SLEEP_MS;
-    ctx.sleepSecLeft = (held >= HOLD_SLEEP_MS) ? 0 : (int)((HOLD_SLEEP_MS - held + 999UL) / 1000UL);
+    ctx.sleepTenthsLeft = (held >= HOLD_SLEEP_MS) ? 0 : (int)((HOLD_SLEEP_MS - held + 99UL) / 100UL);
   }
 
   renderFace(ctx);
@@ -1273,7 +1262,7 @@ void onTouchPress(uint32_t ts) {
     return;
   }
 
-  // double tap + immediate third press: holding that third press 10 s sleeps.
+  // Double tap + immediate third press: hold for 6.5 s to sleep.
   // A quick release (< SLEEP_ARM_MS) still counts as the third tap of a triple tap.
   if (tapPending && tapCount == 2 && (int32_t)(ts - tapResolveAt) <= 0) {
     sleepCandidate = true;
@@ -1362,8 +1351,8 @@ void onTouchRelease(uint32_t ts) {
     tapCount = 0;
     if (duration >= HOLD_SLEEP_MS) {
       setLastGesture("sleep");
-      enterSleep("double-tap + hold 10s");
-      Log.println("Sleep: double-tap + hold 10 s - forced sleep");
+      enterSleep("double-tap + hold 6.5s");
+      Log.println("Sleep: double-tap + hold 6.5 s - forced sleep");
     } else if (duration >= DESK_HOLD_MS) {
       openDeskScreen();
       setLastGesture("desk-menu");
@@ -1374,7 +1363,7 @@ void onTouchRelease(uint32_t ts) {
       lastActivity = ts;
       sleepArmLoggedSec = -1;
       setLastGesture("sleep-cancel");
-      Log.printf("Sleep cancelled - released after %.1f s (need full 10 s hold)\n", (double)duration / 1000.0);
+      Log.printf("Sleep cancelled - released after %.1f s (need full 6.5 s hold)\n", (double)duration / 1000.0);
     }
     return;
   }
@@ -1382,8 +1371,8 @@ void onTouchRelease(uint32_t ts) {
     sleepArmed = false;
     if (duration >= HOLD_SLEEP_MS) {
       setLastGesture("sleep");
-      enterSleep("double-tap + hold 10s");
-      Log.println("Sleep: double-tap + hold 10 s - forced sleep");
+      enterSleep("double-tap + hold 6.5s");
+      Log.println("Sleep: double-tap + hold 6.5 s - forced sleep");
     } else if (duration >= DESK_HOLD_MS) {
       openDeskScreen();
       setLastGesture("desk-menu");
@@ -1394,18 +1383,8 @@ void onTouchRelease(uint32_t ts) {
       lastActivity = ts;
       sleepArmLoggedSec = -1;
       setLastGesture("sleep-cancel");
-      Log.printf("Sleep cancelled - released after %.1f s (need full 10 s hold)\n", (double)duration / 1000.0);
+      Log.printf("Sleep cancelled - released after %.1f s (need full 6.5 s hold)\n", (double)duration / 1000.0);
     }
-    return;
-  }
-
-  // A hold on the clock screen opens tools. Face holds still soothe.
-  if (screenMode == SCREEN_INFO && duration >= LONG_PRESS_MS) {
-    tapPending = false; tapCount = 0;
-    if (duration >= INFO_TOOLS_HOLD_MS) {
-      openDeskScreen();
-      setLastGesture("desk-menu");
-    } else setLastGesture("tools-hold-cancel");
     return;
   }
 
@@ -1469,7 +1448,7 @@ void serviceTouchHolds(unsigned long now) {
     return;
   }
 
-  // third press after a double tap: arm SLEEPY after 350 ms, sleep at 10 s
+  // Third press after a double tap arms SLEEPY after 350 ms.
   if (sleepCandidate) {
     if (held >= HOLD_SLEEP_MS) {
       sleepCandidate = false;
@@ -1477,8 +1456,8 @@ void serviceTouchHolds(unsigned long now) {
       tapCount = 0;
       gestureConsumed = true;
       setLastGesture("sleep");
-      enterSleep("double-tap + hold 10s");
-      Log.println("Sleep: double-tap + hold 10 s - forced sleep");
+      enterSleep("double-tap + hold 6.5s");
+      Log.println("Sleep: double-tap + hold 6.5 s - forced sleep");
     } else if (held >= SLEEP_ARM_MS) {
       sleepCandidate = false;
       sleepArmed = true;
@@ -1494,7 +1473,7 @@ void serviceTouchHolds(unsigned long now) {
       requestPose(EXPR_SLEEPY);
       setLastGesture("sleep-armed");
       sleepArmLoggedSec = (int)((HOLD_SLEEP_MS - held + 999UL) / 1000UL);
-      Log.printf("Sleep armed - KEEP HOLDING %.1f s more to sleep (10 s total; watch the OLED countdown, release cancels)\n",
+      Log.printf("Sleep armed - KEEP HOLDING %.1f s more to sleep (6.5 s total; watch the OLED countdown, release cancels)\n",
                     (double)(HOLD_SLEEP_MS - held) / 1000.0);
     }
     return;
@@ -1506,23 +1485,14 @@ void serviceTouchHolds(unsigned long now) {
       sleepArmLoggedSec = -1;
       gestureConsumed = true;
       setLastGesture("sleep");
-      enterSleep("double-tap + hold 10s");
-      Log.println("Sleep: double-tap + hold 10 s - forced sleep");
+      enterSleep("double-tap + hold 6.5s");
+      Log.println("Sleep: double-tap + hold 6.5 s - forced sleep");
     } else {
       int left = (int)((HOLD_SLEEP_MS - held + 999UL) / 1000UL);
       if (left != sleepArmLoggedSec) {
         sleepArmLoggedSec = left;
         Log.printf("Sleep countdown: %d s left (keep holding)\n", left);
       }
-    }
-    return;
-  }
-
-  if (screenMode == SCREEN_INFO) {
-    if (held >= INFO_TOOLS_HOLD_MS) {
-      tapPending = false; tapCount = 0;
-      openDeskScreen();
-      setLastGesture("desk-menu");
     }
     return;
   }
@@ -1901,7 +1871,7 @@ int runSimGesture(const String& argRaw, String* reasonOut = nullptr) {
     enqueueTouchEvent(holdAt + 1500, false);
     Log.println("Sim: double tap + hold third press 1.5 s then release (sleep cancelled)");
   } else if (arg == "sleep") {
-    // double tap, then immediately press + hold the third press for 10.2 s
+    // Double tap, then hold the third press past the sleep threshold.
     uint32_t base = (uint32_t)millis() + 40;
     for (int i = 0; i < 2; i++) {
       uint32_t pressAt = base + (uint32_t)(i * 180);
@@ -1910,8 +1880,8 @@ int runSimGesture(const String& argRaw, String* reasonOut = nullptr) {
     }
     uint32_t holdAt = base + 360;   // 180 ms after 2nd press, inside the 380 ms window
     enqueueTouchEvent(holdAt, true);
-    enqueueTouchEvent(holdAt + 10250, false);
-    Log.println("Sim: double tap + hold third press 10.2 s (sleeps at 10 s; send wake or tap to wake)");
+    enqueueTouchEvent(holdAt + HOLD_SLEEP_MS + 250UL, false);
+    Log.println("Sim: double tap + hold third press 6.75 s (sleeps at 6.5 s; send wake or tap to wake)");
   } else {
     if (reasonOut) *reasonOut = "Unknown sim gesture";
     Log.println("Usage: sim <tap|double|triple|pats|pet|bliss|euphoric|rapid|furious|enraged|livid|long|soothe|cancel|sleep>");
@@ -2225,7 +2195,7 @@ void printHelp() {
   Log.println("                              pats, pet, bliss, euphoric  (calm live escalation)");
   Log.println("                              rapid, furious, enraged, livid  (anger escalation)");
   Log.println("                              long, soothe  (hold-duration soothing)");
-  Log.println("                              sleep  (double tap + hold third press 10 s)");
+  Log.println("                              sleep  (double tap + hold third press 6.5 s)");
   Log.println("  mood <0-100>                set mood");
   Log.println("  bond <0-100>                set bond");
   Log.println("  weather                     fetch weather now in the background + trigger reaction");
@@ -4319,7 +4289,7 @@ void drawDeskEntryHint(unsigned long now) {
   oled.setFont(u8g2_font_5x8_tf);
   oled.drawStr(3, 10, "POCKET TOOLS");
   oled.drawStr(3, 27, "Release to open menu");
-  oled.drawStr(3, 40, "Hold 10s for sleep");
+  oled.drawStr(3, 40, "Hold 6.5s for sleep");
   int width = (int)min(120UL, (now - touchDownAt) * 120UL / HOLD_SLEEP_MS);
   oled.drawFrame(3, 49, 122, 10);
   oled.drawBox(4, 50, width, 8);

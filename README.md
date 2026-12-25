@@ -9,8 +9,9 @@ reconstructed release notes.
 touch guidance and a tabbed dashboard. See [Pocket Tools](docs/POCKET_TOOLS.md)
 for the gesture guide and preferences.
 
-**v0.8 navigation** adds a clock-screen shortcut to tools and a setup portal
-guide on the device and dashboard.
+**v0.8 navigation** added a setup portal guide on the device and dashboard.
+**v0.9.1 navigation** restores the full-size weather row and uses double-tap
+plus hold for tools and sleep.
 
 **v0.9 controls** add saved brightness levels, rock paper scissors and quick
 reminders for water, breaks and study. See [Pocket Tools](docs/POCKET_TOOLS.md).
@@ -203,7 +204,7 @@ See [docs/ESPHUB.md](docs/ESPHUB.md).
   - **calm tapping** (avg gap ≥ 215 ms, ~220–330 ms apart) escalates live while you keep tapping: **4 taps = gentle pats (cute) → 6 = petting (love, hearts) → 10 = bliss → 15+ = euphoric** (max)
   - each threshold fires on the tap that reaches it; the reaction lingers when you stop (2.5 s angry, 3.5 s furious, 4.8 s enraged, 6.5 s livid; 3 s cute, 4.5 s love, 5.5 s bliss, 6.5 s euphoric), and a 1.5 s pause ends the live streak
   - **hold soothing** (keep holding from idle or after any taps): **0.7 s = cute → 2.5 s = love → 5 s = bliss → 8 s+ = euphoric**; after release it lingers 3 s / 4.5 s / 6 s / 7.5 s. Hold soothing **never sleeps**, however long you hold
-  - **sleep combo** — double tap, then immediately press and hold the third press: after 0.35 s the OLED shows `sleepy` with a **`Sleep in Ns` countdown + progress bar** at the bottom (serial logs `Sleep armed …` then `Sleep countdown: N s left` every second); keep holding to 10 s and it sleeps. Release early and it cancels (`Sleep cancelled …`). A quick third tap still counts as a triple tap. Petting and hold soothing never trigger sleep
+  - **sleep combo** — double tap, then immediately press and hold the third press: after 0.35 s the OLED shows `sleepy` with a **`Sleep in N.Ns` countdown + progress bar** at the bottom (serial logs `Sleep armed …` then `Sleep countdown: N s left` every second); keep holding to 6.5 s and it sleeps. Release early and it cancels (`Sleep cancelled …`). A quick third tap still counts as a triple tap. Petting and hold soothing never trigger sleep
 - **Mood / bond** — saved in NVS; mood decays 1 per 5 min idle and 1 per hour away
 - **Night mode** — 22:00–06:00, after 20 s idle: dim moon/stars/Zzz/clock screen;
   a tap returns to the face without toggling screens
@@ -307,7 +308,7 @@ heap              # free heap, worker stack, loopMaxGap
 - [x] **Phase 1 firmware** — FaceEngine + 37 expressions, animated boot splash with loading bar + mini face, idle life, gesture engine, mood/bond NVS, night mode, events, weather reactions, 400 kHz I2C, anti-burn-in drift
 - [x] Phase 1 serial verification: all 37 expressions render without crash; WiFi/NTP/weather/Christmas event; auto night mode at 20 s idle; inactivity sleep at 2 min; CLI commands (show/next/face/info/stats/mood/bond/weather/icon/event/night/sleep/wake/reset/touch/sim)
 - [x] Interrupt-driven touch input + fixed gesture tap count (all gesture branches verified with `sim` over serial)
-- [x] Live escalation verified with `sim`: rapid tapping 4 angry → 8 furious → 12 enraged → 16 livid; calm petting 4 cute → 6 love → 10 bliss → 15 euphoric; hold soothing 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric (10.5 s hold stays awake and lingers); double-tap + 10 s third-press hold sleeps with on-screen countdown + progress bar and per-second serial countdown; early release cancels; triple tap still works
+- [x] Live escalation verified with `sim`: rapid tapping 4 angry → 8 furious → 12 enraged → 16 livid; calm petting 4 cute → 6 love → 10 bliss → 15 euphoric; hold soothing 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric (10.5 s hold stays awake and lingers); double-tap + 6.5 s third-press hold sleeps with on-screen countdown + progress bar and per-second serial countdown; early release cancels; triple tap still works
 - [x] **Phase 2 Milestone 1** — built-in web dashboard (`web_ui.h`) + REST API, mDNS (`http://pocket-sensei.local/`), background network worker (HTTPS weather + WiFi scan), WiFi setup portal (`Pocket-Sensei-Setup`, captive DNS, 60 s offline fallback, auto-close on reconnect), NVS WiFi credentials overriding `secrets.h`, async weather/scan, non-blocking serial output (`serial_out`)
 - [x] Phase 2 verification (hardware): dashboard + mDNS + 50 KB page serve; REST API suite (status, expressions, next/auto, mood/bond, sim, weather, night/sleep/wake, event, reset, 404/favicon, malformed JSON); async weather (202, 409 while busy, ~1.6-2.9 s fetch, loop responsive) and async scan (202, 409, sorted/deduped results); portal open/close via web + CLI with STA kept up and AP visible as `Pocket-Sensei-Setup`; wrong-password 15 s timeout (portal stays open, saved creds unchanged, STA + mDNS recover); correct credentials saved to NVS + portal auto-close; `wifi reset` reboot into `secrets.h`; CLI regression; closed-console stress (loop gap +1 ms over 40 log-producing requests after the serial writer task fix)
 - [ ] Phase 2 hardware checks that need a second WiFi client on the setup AP: AP-side captive redirect / 202 / live countdown, and the 60 s offline auto-fallback + auto-close on reconnect (see [docs/TESTING.md](docs/TESTING.md) section 15)

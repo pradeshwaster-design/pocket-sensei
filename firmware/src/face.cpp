@@ -516,15 +516,15 @@ static void drawWeatherOverlay(WeatherIcon icon, float temp) {
   gOX = sx; gOY = sy;
 }
 
-// Sleep combo armed: fixed "Sleep in Ns" text + growing progress bar at the
-// bottom of the screen so it is obvious you must keep holding for 10 s.
-static void drawSleepArmOverlay(int secLeft, float progress, uint32_t now) {
+// Sleep combo armed: countdown text + growing progress bar at the
+// bottom of the screen while the sleep hold is armed.
+static void drawSleepArmOverlay(int tenthsLeft, float progress, uint32_t now) {
   int sx = gOX, sy = gOY;
   gOX = 0; gOY = 0;
-  if (secLeft < 0) secLeft = 0;
-  if (secLeft > 99) secLeft = 99;
+  if (tenthsLeft < 0) tenthsLeft = 0;
+  if (tenthsLeft > 999) tenthsLeft = 999;
   char buf[32];
-  snprintf(buf, sizeof(buf), "Sleep in %ds", secLeft);
+  snprintf(buf, sizeof(buf), "Sleep in %d.%ds", tenthsLeft / 10, tenthsLeft % 10);
   const uint8_t* font = u8g2_font_5x8_tf;
   int w = textWidth(buf, font);
   text((128 - w) / 2, 57, buf, font);
@@ -536,7 +536,7 @@ static void drawSleepArmOverlay(int secLeft, float progress, uint32_t now) {
   if (p < 0.0f) p = 0.0f;
   if (p > 1.0f) p = 1.0f;
   int fw = (int)((float)(bw - 2) * p);
-  if (secLeft <= 3 && fw > 0 && ((now / 160) % 2) == 0) {
+  if (tenthsLeft <= 30 && fw > 0 && ((now / 160) % 2) == 0) {
     // pulse the filled bar in the last 3 seconds
     oled.drawBox(bx + 1, by + 1, bw - 2, bh - 2);
   } else if (fw > 0) {
@@ -1013,7 +1013,7 @@ void renderFace(const FaceContext& c) {
   drawExpression(c.expr);
   drawEventOverlay(c.event, c.now);
   if (c.hasWeather) drawWeatherOverlay(c.weatherIcon, c.temp);
-  if (c.sleepArm) drawSleepArmOverlay(c.sleepSecLeft, c.sleepProgress, c.now);
+  if (c.sleepArm) drawSleepArmOverlay(c.sleepTenthsLeft, c.sleepProgress, c.now);
   // LIVID: "seeing red" pulse - invert the whole framebuffer briefly
   if (c.expr == EXPR_LIVID && ((c.now / 120) % 5) == 0) {
     uint8_t* buf = oled.getBufferPtr();

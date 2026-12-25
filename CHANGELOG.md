@@ -3,6 +3,16 @@
 The main branch preserves the original project commits followed by the
 numbered releases below. Each release is tagged for easy checkout.
 
+## v0.9.1 — Sleep timing and weather readability
+
+- Sleep now starts after a 6.5-second third-touch hold following a double tap.
+- Removed the one-second tools shortcut from the clock screen and restored
+  the full-size weather row. Double-tap, hold for two seconds and release
+  to open tools.
+- The sleep countdown shows tenths of a second.
+- Both firmware targets and 20 dashboard tests passed. Physical touch timing
+  and weather readability still need a device check.
+
 ## v0.9.0 — Brightness, rock paper scissors and reminders
 
 - Added four saved OLED brightness levels in device Settings and dashboard Settings.

@@ -2,13 +2,10 @@
 
 ## Open and move around
 
-Tap the face once and wait for the clock screen. Hold the touch pad for one
-second to open tools. The clock screen shows the shortcut and a progress bar
-while holding. Release to use the menu. Normal face taps, petting, anger and
-soothing remain available when the face is active.
-
-The double-tap and hold shortcut also works. Release after the two-second
-menu prompt, or keep holding for ten seconds to put the device to sleep.
+From the face, double-tap and immediately hold the third touch. Release after
+the two-second menu prompt to open tools. Keep holding for 6.5 seconds to put
+the device to sleep. The clock screen shows weather in its full-size bottom row.
+Normal face taps, petting, anger and soothing remain available.
 
 The first menu visit opens a short touch guide. Double-tap or hold to close
 it. The guide can be opened again from Settings or the dashboard.

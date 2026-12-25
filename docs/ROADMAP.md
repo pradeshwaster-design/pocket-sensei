@@ -42,7 +42,7 @@ commercial desktop companions, plus a prioritized feature menu for our hardware:
 ### 2. Touch reactivity (existing TTP223)
 
 - **Gesture engine**: single tap, double tap, triple tap, long press, hold, rapid/multi taps, petting streaks.
-- **Reaction ideas**: single = boop then smile; double = random expression / love; triple = next screen or back; hold = duration-based soothing (current: 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric); double tap + 10 s hold = sleep (current); live rapid taps = angry → furious → enraged → livid (current); live calm taps = pats → petting → bliss → euphoric (current); wake = startled or annoyed yawn; 3 s hold = guard / menu (planned).
+- **Reaction ideas**: single = boop then smile; double = random expression / love; triple = next screen or back; hold = duration-based soothing (current: 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric); double tap + 6.5 s hold = sleep (current); live rapid taps = angry → furious → enraged → livid (current); live calm taps = pats → petting → bliss → euphoric (current); wake = startled or annoyed yawn; 3 s hold = guard / menu (planned).
 - **Desk guard**: web-armed mode; touch triggers flashing alarm face (and buzzer later).
 - **Bond / petting meter**: repeated care builds affection; too much poking makes Sensei grumpy.
 - **Remappable gestures** from web dashboard.

@@ -336,7 +336,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
     <section class="card col-12" data-view="home">
       <h2>Quick actions</h2>
-      <p class="hint">Open a tool here, or tap the face once and hold the clock for one second to open the device menu.</p>
+      <p class="hint">Open a tool here, or double-tap the device and hold the third touch for 2 seconds. Release to open the menu.</p>
       <div class="quick-actions">
         <button type="button" id="quickTimer">Timer</button>
         <button type="button" id="quickGallery">Gallery</button>
@@ -490,7 +490,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
     <section class="card col-12" data-view="tools" id="deskCard">
       <h2>Pocket Tools</h2>
-      <p class="hint">Tap the face, then hold on the info screen to open tools. Tap to move, double-tap to select, and hold to go back.</p>
+      <p class="hint">Double-tap and hold the third touch for 2 seconds, then release to open tools. Tap to move, double-tap to select, and hold to go back.</p>
       <div class="row">
         <button type="button" id="deskHome">Open tools</button>
         <button type="button" id="deskTimer">Timer menu</button>

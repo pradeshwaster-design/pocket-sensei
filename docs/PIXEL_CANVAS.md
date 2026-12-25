@@ -8,7 +8,10 @@ There are 128 logical slots shared by drawings and photos. Actual capacity depen
 
 ## On the device
 
-From the face, tap once to show the clock, then hold for one second to open tools. The double-tap and hold shortcut also works. Holding the third touch for ten seconds activates sleep. If the OLED is asleep or showing the night screen, touch once to wake it first.
+From the face, double-tap and immediately hold the third touch. Release after
+the two-second menu prompt to open tools. Holding for 6.5 seconds activates
+sleep. If the OLED is asleep or showing the night screen, touch once to wake
+it first.
 
 In Pocket Tools, tap to move, double-tap to select and hold to go back. Choose Canvas & photos to browse saved slots. Open one with a double-tap, tap to see the next saved image and hold to return to the list. Hold again to return to tools and then to the face. An empty list can be filled from the dashboard.
 

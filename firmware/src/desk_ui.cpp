@@ -475,7 +475,7 @@ void deskRender(unsigned long now) {
     centered(9,"TOUCH GUIDE");
     oled.drawStr(3,23,"Tap: next   2x: select");
     oled.drawStr(3,34,"Hold: back");
-    oled.drawStr(3,45,"Face: tap, hold in info");
+    oled.drawStr(3,45,"Menu: 2x + hold 2s");
     centered(61,"2x or hold to close");
   } else if (page == PORTAL) {
     centered(9,"SETUP PORTAL");
