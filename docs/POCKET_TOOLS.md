@@ -2,10 +2,13 @@
 
 ## Open and move around
 
-From the face, double-tap and immediately hold the third touch for two
-seconds. Release when the menu prompt appears. Holding for ten seconds still
-puts the device to sleep. Normal face taps, petting, anger and soothing remain
-available when the face is active.
+Tap the face once and wait for the clock screen. Hold the touch pad for one
+second to open tools. The clock screen shows the shortcut and a progress bar
+while holding. Release to use the menu. Normal face taps, petting, anger and
+soothing remain available when the face is active.
+
+The double-tap and hold shortcut also works. Release after the two-second
+menu prompt, or keep holding for ten seconds to put the device to sleep.
 
 The first menu visit opens a short touch guide. Double-tap or hold to close
 it. The guide can be opened again from Settings or the dashboard.
@@ -28,7 +31,17 @@ Menu hints can be switched off in Settings.
 - **Coin flip** starts with a flip. Tap to flip again and hold to go back.
 - **Dice** lets you select D4, D6, D8, D10, D12, D20 or D100. Tap to roll
   again and hold to return to the dice sizes.
-- **Settings** opens the touch guide, toggles hints and sets slideshow speed.
+- **Settings** opens the touch guide and setup portal, toggles hints and sets
+  slideshow speed. Setup portal shows the WiFi name and browser address.
+  Tap for the close option, double-tap to close, or hold to return to Settings.
+
+## Setup portal
+
+On the device, select Settings, then Setup portal. Join the displayed WiFi
+from your phone and open the displayed address in its browser. The usual
+address is `http://192.168.4.1/`. Choose your home WiFi in the form.
+The dashboard Settings tab also has an Open setup portal button and shows
+the current WiFi name and address.
 
 Alarms and timer rings take priority. The slideshow keeps the display awake
 while it is playing. Other screens follow the normal inactivity sleep policy.
@@ -61,8 +74,9 @@ Run the dashboard tests from the repository root.
 
     node --test tools/test_pixel_dashboard.cjs tools/test_focus_dashboard.cjs
 
-EspHub reported a successful v0.7.0 installation and the device came online
-with that version. Both firmware builds and 16 dashboard tests passed.
+Both v0.8.0 firmware builds and 18 dashboard tests passed. The tests cover
+the portal guide and existing controls.
+Physical clock-screen holds and portal instructions still need a device check.
 
 On hardware, check the first-use guide, menu entry and sleep hold, then try
 each tool and return to the face. Save a favorite, reboot and check it again.

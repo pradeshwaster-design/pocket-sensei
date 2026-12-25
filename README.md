@@ -9,6 +9,9 @@ reconstructed release notes.
 touch guidance and a tabbed dashboard. See [Pocket Tools](docs/POCKET_TOOLS.md)
 for the gesture guide and preferences.
 
+**v0.8 navigation** adds a clock-screen shortcut to tools and a setup portal
+guide on the device and dashboard.
+
 A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, WiFi-powered clock and weather, and a built-in web dashboard, housed in a 3D-printed body.
 
 ## Features

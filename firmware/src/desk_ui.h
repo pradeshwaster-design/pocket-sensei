@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
 
-enum DeskResult : uint8_t { DESK_STAY, DESK_EXIT, DESK_SHOW_TIMER };
+enum DeskResult : uint8_t { DESK_STAY, DESK_EXIT, DESK_SHOW_TIMER, DESK_OPEN_PORTAL, DESK_CLOSE_PORTAL };
 void deskBegin();
 void deskTick(unsigned long now);
 void deskOpen(const char* page = "home");
@@ -29,4 +29,5 @@ int deskSlideSeconds();
 bool deskHints();
 bool deskUpdateSettings(const char* name, int seconds, bool hints);
 void deskShowHelp();
+void deskPortalView(bool active, const char* ssid, const char* ip);
 void deskRender(unsigned long now);

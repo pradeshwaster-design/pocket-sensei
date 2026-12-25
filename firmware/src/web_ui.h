@@ -336,7 +336,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
     <section class="card col-12" data-view="home">
       <h2>Quick actions</h2>
-      <p class="hint">Open a tool on the device or jump to its controls.</p>
+      <p class="hint">Open a tool here, or tap the face once and hold the clock for one second to open the device menu.</p>
       <div class="quick-actions">
         <button type="button" id="quickTimer">Timer</button>
         <button type="button" id="quickGallery">Gallery</button>
@@ -621,7 +621,13 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
     <section class="card col-12" data-view="settings">
       <h2>WiFi &amp; setup portal</h2>
-      <p class="hint">The dashboard works on your home WiFi via mDNS or IP. To change WiFi, open the setup portal: join the open AP and use the form on <b>http://192.168.4.1/</b> (or this page while it is open).</p>
+      <p class="hint">Open the setup portal to connect the device to WiFi.</p>
+      <ol class="form-note" style="font-size:13px">
+        <li>Press Open setup portal.</li>
+        <li>On your phone, join <b id="portalNetwork">Pocket-Sensei-Setup</b>.</li>
+        <li>Open <a id="portalAddress" href="http://192.168.4.1/" target="_blank" rel="noopener">http://192.168.4.1/</a> in your phone browser.</li>
+        <li>Choose your home WiFi and save the connection.</li>
+      </ol>
       <div class="wifi-layout">
         <div>
           <dl class="kv">
@@ -821,6 +827,13 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   }
   function fmtKb(b) { return (b / 1024).toFixed(1) + ' KB'; }
   function setText(id, txt) { var el = $(id); if (el) el.textContent = txt; }
+  function updatePortalGuide(p) {
+    if (!p) return;
+    setText('portalNetwork', p.ssid || 'Pocket-Sensei-Setup');
+    var address = 'http://' + (p.ip || '192.168.4.1') + '/';
+    $('portalAddress').textContent = address;
+    $('portalAddress').href = address;
+  }
   function setClass(id, cls) { var el = $(id); if (el) el.className = cls; }
   function pad2(n) { n = Math.floor(n); return (n < 10 ? '0' : '') + n; }
   function fmtMs(ms) {
@@ -1368,6 +1381,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
     // WiFi + portal card
     var p = d.portal;
+    updatePortalGuide(p);
     var banner = $('portalBanner');
     if (p.active) {
       var bt = 'Setup portal is open. Join WiFi "' + p.ssid + '" and open http://' + p.ip + '/ on the setup page.';

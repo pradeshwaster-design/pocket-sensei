@@ -3,6 +3,16 @@
 The main branch preserves the original project commits followed by the
 numbered releases below. Each release is tagged for easy checkout.
 
+## v0.8.0 — Easier menu entry and setup guide
+
+- Tap the face to open the clock, then hold for one second to open tools.
+  The clock shows a hint and hold progress.
+- Added Setup portal to device Settings with the WiFi name, browser address
+  and a close option. Dashboard Settings shows the live address and steps.
+- The original double-tap and hold shortcut and ten-second sleep remain.
+- Both firmware builds and 18 dashboard tests passed. Physical touch and
+  portal behavior remain to be checked after installation.
+
 ## v0.7.0 — Navigation and dashboard
 
 - Added an icon carousel, a first-use touch guide and remembered tool selection.

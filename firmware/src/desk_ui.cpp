@@ -8,7 +8,7 @@
 
 namespace {
 enum Page { HOME, TIMER, DURATION, CUSTOM, CANVASES, ART, COIN, DICE, SIDES,
-            FAVORITES, SETTINGS, GUIDE, SPEED, CONFIRM };
+            FAVORITES, SETTINGS, GUIDE, SPEED, CONFIRM, PORTAL };
 Page page = HOME;
 Preferences prefs;
 bool ready = false, hints = true, seen = false, playing = false, fromFavorites = false;
@@ -23,12 +23,14 @@ int pendingMinutes = 0;
 const char* feedback = "";
 const char* homeItems[] = { "Timer", "Gallery", "Coin flip", "Dice", "Settings", "Face" };
 const char* timerItems[] = { "Set timer", "Pause / resume", "Reset timer", "Pomodoro", "View timer" };
-const char* settingsItems[] = { "Touch guide", "Toggle hints", "Slide speed", "Back" };
+const char* settingsItems[] = { "Touch guide", "Setup portal", "Toggle hints", "Slide speed", "Back" };
 const int durations[] = { 5, 10, 15, 25, 45, 60, 90, 120, 180, 0 };
 const int dieSides[] = { 4, 6, 8, 10, 12, 20, 100 };
 const int speeds[] = { 3, 5, 10, 30 };
 char label[32];
 char artCaption[32];
+char portalSsid[33] = "Pocket-Sensei-Setup", portalIp[20] = "192.168.4.1";
+bool portalOn = false;
 template<size_t N> constexpr int countOf(const int (&)[N]) { return N; }
 uint32_t rollBelow(uint32_t n) {
   uint32_t x, limit = UINT32_MAX - (UINT32_MAX % n);
@@ -159,6 +161,12 @@ void deskForgetFavorite(int id) {
   prefs.putBytes("favorites", favorites, sizeof(favorites));
 }
 void deskShowHelp() { go(GUIDE); }
+void deskPortalView(bool active, const char* ssid, const char* ip) {
+  portalOn = active;
+  if (ssid && *ssid) strlcpy(portalSsid, ssid, sizeof(portalSsid));
+  if (ip && *ip) strlcpy(portalIp, ip, sizeof(portalIp));
+  if (page != PORTAL) go(PORTAL);
+}
 void deskOpen(const char* target) {
   if (!strcmp(target, "timer")) go(TIMER);
   else if (!strcmp(target, "canvas")) go(CANVASES);
@@ -170,7 +178,7 @@ void deskOpen(const char* target) {
 }
 const char* deskPage() {
   const char* names[] = { "home", "timer", "duration", "custom", "canvases", "art", "coin", "dice",
-                          "sides", "favorites", "settings", "guide", "speed", "confirm" };
+                          "sides", "favorites", "settings", "guide", "speed", "confirm", "portal" };
   return names[page];
 }
 int deskIndex() { return indexNow; }
@@ -186,7 +194,8 @@ int deskCount() {
     case DURATION: return countOf(durations);
     case SIDES: return countOf(dieSides);
     case SPEED: return countOf(speeds);
-    case SETTINGS: return 4;
+    case SETTINGS: return 5;
+    case PORTAL: return portalOn ? 2 : 1;
     case CONFIRM: return 2;
     case CANVASES: return 2 + artCount(false);
     case FAVORITES: return artCount(true);
@@ -205,6 +214,7 @@ const char* deskItem(int i) {
     case SIDES: snprintf(label,sizeof(label),"D%d",dieSides[i]); return label;
     case SPEED: snprintf(label,sizeof(label),"%d seconds",speeds[i]); return label;
     case CONFIRM: return i ? "Confirm" : "Cancel";
+    case PORTAL: return !portalOn ? "Open portal" : i == 0 ? "Instructions" : "Close portal";
     case CANVASES:
       if (i == 0) return "Play slideshow";
       if (i == 1) return "Favorites";
@@ -304,10 +314,15 @@ DeskResult deskSelect() {
     case COIN: case DICE: deskRoll(); break;
     case SETTINGS:
       if (indexNow == 0) go(GUIDE);
-      else if (indexNow == 1) { if (deskUpdateSettings(companion,slideSec,!hints)) message(hints ? "Hints on" : "Hints off"); }
-      else if (indexNow == 2) go(SPEED);
+      else if (indexNow == 1) return DESK_OPEN_PORTAL;
+      else if (indexNow == 2) { if (deskUpdateSettings(companion,slideSec,!hints)) message(hints ? "Hints on" : "Hints off"); }
+      else if (indexNow == 3) go(SPEED);
       else go(HOME);
       break;
+    case PORTAL:
+      if (!portalOn) return DESK_OPEN_PORTAL;
+      if (indexNow == 1) return DESK_CLOSE_PORTAL;
+      deskNext(); break;
     case SPEED:
       if (deskUpdateSettings(companion,speeds[indexNow],hints)) { go(SETTINGS); message("Speed saved"); }
       break;
@@ -326,6 +341,7 @@ DeskResult deskBack() {
     case DICE: go(SIDES); break;
     case SPEED: go(SETTINGS); break;
     case CONFIRM: go(cancelPage); break;
+    case PORTAL: go(SETTINGS); break;
     case GUIDE: markSeen(); go(HOME); break;
   }
   return DESK_STAY;
@@ -355,8 +371,24 @@ void deskRender(unsigned long now) {
     centered(9,"TOUCH GUIDE");
     oled.drawStr(3,23,"Tap: next   2x: select");
     oled.drawStr(3,34,"Hold: back");
-    oled.drawStr(3,45,"Face: 2x + hold 2s");
+    oled.drawStr(3,45,"Face: tap, hold in info");
     centered(61,"2x or hold to close");
+  } else if (page == PORTAL) {
+    centered(9,"SETUP PORTAL");
+    if (!portalOn) {
+      centered(30,"Portal is closed");
+      centered(45,"2x to open");
+    } else if (indexNow == 0) {
+      oled.drawStr(3,20,"1 Join WiFi");
+      oled.drawStr(3,30,portalSsid);
+      oled.drawStr(3,41,"2 Open in browser");
+      char address[32]; snprintf(address,sizeof(address),"http://%s/",portalIp);
+      oled.drawStr(3,52,address);
+    } else {
+      centered(28,"Close setup portal?");
+      centered(43,"2x to close");
+    }
+    centered(63,portalOn ? "Tap options  Hold back" : "Hold: back");
   } else if (page == COIN || page == DICE) {
     centered(8,page == COIN ? "COIN FLIP" : "DICE ROLL");
     bool rolling = now - rolledAt < 650;

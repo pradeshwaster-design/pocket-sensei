@@ -12,7 +12,7 @@ function dashboard() {
   const boot = match[1].indexOf('  // ---------- boot ----------');
   assert.ok(boot >= 0);
   const script = match[1].slice(0, boot) +
-    'globalThis.ui = { decodePixels, encodePixels, photoToHex, updatePixelSlots, pixels: () => pixelData.slice() }; })();';
+    'globalThis.ui = { decodePixels, encodePixels, photoToHex, updatePixelSlots, updatePortalGuide, pixels: () => pixelData.slice() }; })();';
   const elements = new Map(), calls = [];
   let savedItem = null;
   const ctx = new Proxy({
@@ -214,4 +214,25 @@ test('gallery favorites are saved to the device', async () => {
   tile.children[2].children[1].handlers.click();
   await settle();
   assert.deepEqual(posted(d.calls), [{ url: '/api/desk', body: { action: 'favorite', id: 2, favorite: true } }]);
+});
+
+test('setup guide shows the device network and address', () => {
+  const d = dashboard();
+  d.ui.updatePortalGuide({ ssid: 'Pocket-Sensei-Setup', ip: '192.168.4.1' });
+  assert.equal(d.element('portalNetwork').textContent, 'Pocket-Sensei-Setup');
+  assert.equal(d.element('portalAddress').textContent, 'http://192.168.4.1/');
+  assert.equal(d.element('portalAddress').href, 'http://192.168.4.1/');
+  d.ui.updatePortalGuide({ ssid: 'Setup', ip: '10.0.0.1' });
+  assert.equal(d.element('portalAddress').href, 'http://10.0.0.1/');
+});
+
+test('setup portal buttons use the existing portal controls', async () => {
+  const d = dashboard();
+  d.element('portalOnBtn').handlers.click();
+  d.element('portalOffBtn').handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [
+    { url: '/api/wifi/portal', body: { on: true } },
+    { url: '/api/wifi/portal', body: { on: false } }
+  ]);
 });

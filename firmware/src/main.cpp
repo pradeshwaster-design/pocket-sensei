@@ -1,5 +1,5 @@
 // =====================================================
-// Pocket Sensei - firmware 0.7.0
+// Pocket Sensei - firmware 0.8.0
 // ESP32-C3 desk companion
 //
 // Hardware:
@@ -95,6 +95,7 @@ const unsigned long FRAME_MS_NIGHT     = 150;
 const unsigned long LONG_PRESS_MS      = 700;    // hold this long -> begin hold soothing (cute)
 const unsigned long HOLD_SLEEP_MS      = 10000;  // double tap + hold third press this long -> sleep
 const unsigned long SLEEP_ARM_MS       = 350;    // third press after double tap held this long = sleep attempt
+const unsigned long INFO_TOOLS_HOLD_MS = 1000;   // hold on the info screen to open tools
 const unsigned long SOOTH_L2_MS        = 2500;   // held soothing escalates: love
 const unsigned long SOOTH_L3_MS        = 5000;   // bliss
 const unsigned long SOOTH_L4_MS        = 8000;   // euphoric
@@ -117,7 +118,7 @@ const int BRIGHT_NIGHT  = 90;
 
 // Phase 2: web dashboard, mDNS and WiFi setup portal
 #ifndef POCKET_SENSEI_VERSION
-#define POCKET_SENSEI_VERSION "0.7.0"   // EspHub build passes its version.txt value
+#define POCKET_SENSEI_VERSION "0.8.0"   // EspHub build passes its version.txt value
 #endif
 const char* const FW_VERSION = POCKET_SENSEI_VERSION;
 const char* const MDNS_HOST = "pocket-sensei";              // http://pocket-sensei.local/
@@ -818,13 +819,20 @@ void drawInfoScreen() {
 
   oled.drawHLine(0, 49, 128);
 
-  // weather
-  oled.setFont(u8g2_font_5x8_tf);
-  if (weatherAvailable) {
-    String wt = String(temperature, 1) + "C " + getWeatherText();
-    oled.drawStr(2, 62, wt.c_str());
+  // Keep the menu shortcut visible on the clock screen.
+  if (touchDown && !sleepCandidate && !sleepArmed) {
+    unsigned long held = min(millis() - touchDownAt, INFO_TOOLS_HOLD_MS);
+    oled.drawStr(2, 59, "Opening tools...");
+    oled.drawFrame(82, 52, 44, 9);
+    oled.drawBox(84, 54, (int)(40 * held / INFO_TOOLS_HOLD_MS), 5);
   } else {
-    oled.drawStr(2, 62, "Weather unavailable");
+    oled.setFont(u8g2_font_4x6_tf);
+    if (weatherAvailable) {
+      String wt = String(temperature, 1) + "C " + getWeatherText();
+      oled.drawStr(2, 55, wt.c_str());
+    } else oled.drawStr(2, 55, "Weather unavailable");
+    oled.setFont(u8g2_font_5x8_tf);
+    oled.drawStr(2, 63, "Hold 1s: tools");
   }
   oled.sendBuffer();
 }
@@ -1179,6 +1187,15 @@ void applyDeskResult(DeskResult result) {
   deskTapCount = 0;
   if (result == DESK_EXIT) screenMode = SCREEN_FACE;
   if (result == DESK_SHOW_TIMER) focusShowTimerScreen(millis());
+  if (result == DESK_OPEN_PORTAL) {
+    startPortal("device settings", false);
+    String ip = portalActive ? WiFi.softAPIP().toString() : String("");
+    deskPortalView(portalActive, PORTAL_SSID, ip.c_str());
+  }
+  if (result == DESK_CLOSE_PORTAL) {
+    stopPortalByUser();
+    deskOpen("settings");
+  }
   lastActivity = millis();
   lastFrame = 0;
 }
@@ -1369,6 +1386,16 @@ void onTouchRelease(uint32_t ts) {
     return;
   }
 
+  // A hold on the clock screen opens tools. Face holds still soothe.
+  if (screenMode == SCREEN_INFO && duration >= LONG_PRESS_MS) {
+    tapPending = false; tapCount = 0;
+    if (duration >= INFO_TOOLS_HOLD_MS) {
+      openDeskScreen();
+      setLastGesture("desk-menu");
+    } else setLastGesture("tools-hold-cancel");
+    return;
+  }
+
   // --- long-press soothing ---
   if (longPressFired) {
     finishHoldSoothing(ts, duration);
@@ -1473,6 +1500,15 @@ void serviceTouchHolds(unsigned long now) {
         sleepArmLoggedSec = left;
         Log.printf("Sleep countdown: %d s left (keep holding)\n", left);
       }
+    }
+    return;
+  }
+
+  if (screenMode == SCREEN_INFO) {
+    if (held >= INFO_TOOLS_HOLD_MS) {
+      tapPending = false; tapCount = 0;
+      openDeskScreen();
+      setLastGesture("desk-menu");
     }
     return;
   }
@@ -4222,6 +4258,8 @@ void loop() {
   handleTouch();
 
   servicePortal(now);
+  if (screenMode == SCREEN_DESK && !strcmp(deskPage(), "portal") && !portalActive)
+    deskPortalView(false, PORTAL_SSID, "");
   serviceNet();
   maintainWiFi(now);
   if (webServerStarted) webServer.handleClient();
