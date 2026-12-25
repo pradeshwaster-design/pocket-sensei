@@ -1105,3 +1105,70 @@ response, the live countdown and the 409 "already trying".
 - [ ] `web`, `portal`, `wifi reset`, `heap`, updated `info` and async `weather` CLI outputs match
 - [ ] Phase 1 features still work (section 12): 37 expressions, gestures, sleep combo, night/events/weather reactions, persistence, OLED/info screen
 - [ ] Closed serial console no longer stalls the loop (`loopMaxGap` stays small under log-producing API calls)
+
+---
+
+## 18. EspHub build & Wi-Fi OTA
+
+The EspHub build runs Pocket Sensei as an app under the EspHub Bootloader; the
+phone/USB serial console is not available in this mode — use the dashboard
+(`http://pocket-sensei.local/`), the OLED, touch gestures and EspHub `logs_read`.
+
+### 18.1 Build (desktop)
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+$env:IDF_PATH = "C:\Espressif\frameworks\esp-idf-v5.5.7"
+$env:IDF_TOOLS_PATH = "C:\Espressif"
+. "$env:IDF_PATH\export.ps1"
+cd firmware-esphub
+idf.py set-target esp32c3
+idf.py build
+```
+
+- [ ] Build ends with `Project build complete`; `build/pocket-sensei-esphub.bin` exists
+- [ ] Binary is ≤ 2,097,152 bytes (2 MB app slot); warnings about `launcher_a`/`launcher_b` are expected
+- [ ] `build/pocket-sensei-esphub.bin` app descriptor version equals `firmware-esphub/version.txt`
+- [ ] `firmware/` Arduino build still compiles: `pio run -e esp32c3` (from `firmware/`)
+
+### 18.2 OTA upload (EspHub)
+
+1. `devices_get` → note `process_id`, `online`, `info.role`.
+2. If `role=app`: `bootloader_enter`, then wait for `online=true`, `role=bootloader`, new `process_id`.
+3. `ota_prepare_upload(kind="app", size=<bin size>)` → PUT the bin with `Content-Type: application/octet-stream`; expect HTTP `201` and `"uploaded": true`.
+4. `ota_install(kind="app", url=<artifact url>, image_size_bytes=<bin size>)` → returns `command_id`.
+5. Poll `ota_get(command_id)` → `ack` → `succeeded` (`fw_info.version` = `version.txt`).
+6. `devices_get` → `online=true`, `info.role=app`, `software.application.version` = `version.txt`, new `process_id`.
+
+- [ ] Bootloader entered and reported a new `process_id` before upload
+- [ ] Upload returned `201` with matching size
+- [ ] OTA command reached `succeeded`; device came back online as `role=app` with the new version
+
+### 18.3 Remote logs (EspHub)
+
+Remote console capture starts **off** on every boot, so lines written during
+boot (agent start, boot banner, `WiFi creds:` line, `Web: server started`,
+`WiFi connected`, `mDNS: ...`) are not retrievable with `logs_read` after the
+fact. Check the credential source and network state through `/api/status`
+(`wifi.credsFromNvs`, `wifi.ssid`, `wifi.mdns`, `wifi.web`), and the boot
+banner through a USB serial console (Arduino build) if needed.
+
+- [ ] `logs_set(enabled=true)` succeeds (capture starts off on every boot); `logs_read` is empty before enabling
+- [ ] After enabling, `logs_read` shows `pocket-sensei` lines from later activity: e.g. `Auto idle mode`, tap / double / triple / hold reactions, `Sleeping (inactivity 2min)`, `Expression: love (6/37) [web]`, `Weather fetch started (async)...`
+- [ ] No Wi-Fi password or EspHub token appears in any log line
+
+### 18.4 On-device behaviour (OLED, touch, dashboard, API)
+
+- [ ] OLED plays the boot splash then shows the animated face; info screen (`single tap`), double tap, triple tap, hold soothing, rapid/calm escalation and the sleep combo work as in section 3
+- [ ] Dashboard loads at `http://pocket-sensei.local/` (or `http://<ip>/`): OLED preview, expression buttons, mood/bond, night/sleep/event/weather, touch simulator, WiFi card
+- [ ] `GET /api/status` → `fw` equals `version.txt` (`0.3.0`), `wifi.credsFromNvs: true`, `wifi.ssid` = configured network, weather + time valid
+- [ ] Weather refresh and WiFi scan from the dashboard still work (background worker)
+- [ ] Mood/bond/touches persist across an EspHub reboot (`devices_reboot` or power cycle): same values after boot
+- [ ] Setup portal (`portal on` / dashboard) still opens `Pocket-Sensei-Setup`; joining a network saves it to Pocket Sensei NVS **and** the EspHub shared store
+- [ ] `wifi reset` clears both credential stores and reboots; with no credentials the portal opens after 60 s offline (re-join to recover)
+- [ ] `bootloader_enter` from app mode works (`role=bootloader`, new `process_id`), and `bootloader_exit` returns to the app (`role=app`, `version` = `version.txt`, state values intact, `wifi.credsFromNvs: true`)
+
+### 18.5 Rollback / second OTA
+
+- [ ] A second OTA (e.g. after bumping `version.txt`) installs and boots with the new version
+- [ ] `ota_rollback(target_command_id=<previous OTA>)` returns the device to the earlier app (use `erase_data` only with permission)

@@ -1,10 +1,17 @@
 # Local WiFi credentials (never commit)
 firmware/include/secrets.h
+firmware-esphub/main/secrets.h
 
 # PlatformIO build artifacts
 .pio/
 .pioenvs/
 .piolibdeps/
+
+# ESP-IDF build artifacts (firmware-esphub)
+firmware-esphub/build/
+firmware-esphub/sdkconfig
+firmware-esphub/sdkconfig.old
+firmware-esphub/managed_components/
 
 # Editors / OS
 .vscode/

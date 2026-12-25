@@ -98,12 +98,22 @@ pocket-sensei/
 │       ├── net_worker.h/.cpp  Background worker: HTTPS weather + WiFi scan (own FreeRTOS task)
 │       ├── serial_out.h/.cpp  Non-blocking serial output (ring buffer + writer task)
 │       └── web_ui.h       Dashboard HTML/CSS/JS stored in PROGMEM
+├── firmware-esphub/   ESP-IDF project: Pocket Sensei as an EspHub app (Wi-Fi OTA)
+│   ├── CMakeLists.txt
+│   ├── sdkconfig.defaults
+│   ├── partitions.csv     EspHub Bootloader layout (2 MB app slot @ 0x200000)
+│   ├── version.txt        App version reported to EspHub and /api/status
+│   ├── main/
+│   │   ├── app_main.cpp   eh_agent_start() -> initArduino() -> Pocket Sensei task
+│   │   └── idf_component.yml  eh_agent, arduino-esp32, arduinojson
+│   └── components/u8g2/   Vendored U8g2 2.36.18 subset (fonts trimmed)
 ├── hardware/
 │   └── stls/          3D printable parts (body, feet, hands, touch holder)
 ├── docs/
 │   ├── Desk Buddy.docx  Original design document and sketch
+│   ├── ESPHUB.md        EspHub build, app-managed Wi-Fi, logs and Wi-Fi OTA workflow
 │   ├── ROADMAP.md       Researched feature ideas, references and roadmap
-│   ├── TESTING.md       Test guide (Phase 1 + Phase 2)
+│   ├── TESTING.md       Test guide (Phase 1 + Phase 2 + EspHub)
 │   └── WEB_API.md       Dashboard, REST API, setup portal and network worker reference
 └── tools/
     ├── sensei_cli.py    Interactive serial test console (pyserial)
@@ -133,6 +143,11 @@ Credentials saved through the WiFi setup portal are stored in NVS
 shows the active source (`WiFi creds: secrets.h (SSID "...")` or
 `WiFi creds: NVS (SSID "...")`). To forget the saved credentials and fall back
 to `secrets.h`, send `wifi reset` on the serial console (the board reboots).
+
+The **EspHub build** (`firmware-esphub/`) does not compile `secrets.h` at all:
+it uses the NVS credentials saved by the setup portal, or else the most recent
+network saved in the shared EspHub store (the one the Bootloader used for OTA).
+See [docs/ESPHUB.md](docs/ESPHUB.md).
 
 ## Firmware behaviour
 
@@ -198,6 +213,27 @@ The build uses the `huge_app.csv` partition table (3 MB app slot) so Phase 1+
 features fit comfortably; the firmware sits at roughly 42% of the slot
 (~1.33 MB, static RAM ~15%), leaving room for Phase 2's remaining features.
 
+### EspHub build (wireless OTA)
+
+`firmware-esphub/` builds the same Pocket Sensei sources with ESP-IDF as an
+**EspHub app**, so updates are delivered over Wi-Fi by the EspHub Hub and no USB
+cable is needed after the initial EspHub setup. Requires ESP-IDF 5.5.x:
+
+```powershell
+# PowerShell: activate ESP-IDF once per shell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+$env:IDF_PATH = "C:\Espressif\frameworks\esp-idf-v5.5.7"
+$env:IDF_TOOLS_PATH = "C:\Espressif"
+. "$env:IDF_PATH\export.ps1"
+
+cd firmware-esphub
+idf.py set-target esp32c3     # first time only
+idf.py build                  # -> build/pocket-sensei-esphub.bin (<= 2 MB)
+```
+
+See [docs/ESPHUB.md](docs/ESPHUB.md) for the architecture, Wi-Fi credential
+precedence, remote logs and the OTA workflow.
+
 ### Interactive test console
 
 ```bash
@@ -259,6 +295,7 @@ heap              # free heap, worker stack, loopMaxGap
 - [x] **Phase 2 Milestone 1** — built-in web dashboard (`web_ui.h`) + REST API, mDNS (`http://pocket-sensei.local/`), background network worker (HTTPS weather + WiFi scan), WiFi setup portal (`Pocket-Sensei-Setup`, captive DNS, 60 s offline fallback, auto-close on reconnect), NVS WiFi credentials overriding `secrets.h`, async weather/scan, non-blocking serial output (`serial_out`)
 - [x] Phase 2 verification (hardware): dashboard + mDNS + 50 KB page serve; REST API suite (status, expressions, next/auto, mood/bond, sim, weather, night/sleep/wake, event, reset, 404/favicon, malformed JSON); async weather (202, 409 while busy, ~1.6-2.9 s fetch, loop responsive) and async scan (202, 409, sorted/deduped results); portal open/close via web + CLI with STA kept up and AP visible as `Pocket-Sensei-Setup`; wrong-password 15 s timeout (portal stays open, saved creds unchanged, STA + mDNS recover); correct credentials saved to NVS + portal auto-close; `wifi reset` reboot into `secrets.h`; CLI regression; closed-console stress (loop gap +1 ms over 40 log-producing requests after the serial writer task fix)
 - [ ] Phase 2 hardware checks that need a second WiFi client on the setup AP: AP-side captive redirect / 202 / live countdown, and the 60 s offline auto-fallback + auto-close on reconnect (see [docs/TESTING.md](docs/TESTING.md) section 15)
+- [x] **EspHub port** — `firmware-esphub/` ESP-IDF 5.5 project reuses the shared Pocket Sensei sources (`ESPHUB_APP=1`) with `eh_agent` SDK v9.6.3 and Arduino-as-component; app-managed Wi-Fi shares credentials with the EspHub Bootloader; logs captured by EspHub `logs_read`; wireless OTA pipeline verified (proof app + full app, see [docs/ESPHUB.md](docs/ESPHUB.md) and [docs/TESTING.md](docs/TESTING.md) section 18)
 - [ ] Phase 2 remaining features: OTA update, Pomodoro/timer/alarms, to-do list, quotes/wisdom, expanded weather + AQI, pixel canvas, dice/8-ball/RPS, notification endpoint (see [docs/ROADMAP.md](docs/ROADMAP.md))
 - [ ] Phase 1 visual + physical touch check on the OLED (use [docs/TESTING.md](docs/TESTING.md))
 - [ ] Add project photos and wiring diagram

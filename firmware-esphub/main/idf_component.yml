@@ -1,0 +1,8 @@
+dependencies:
+  idf: ">=5.5"
+  eh_agent:
+    git: https://github.com/esphub-ai/esphub-sdk.git
+    version: v9.6.3
+  # Arduino core as an ESP-IDF component (same line as the PlatformIO build)
+  espressif/arduino-esp32: "3.3.13"
+  bblanchon/arduinojson: "7.4.3"

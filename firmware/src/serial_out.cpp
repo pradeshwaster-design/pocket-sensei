@@ -9,6 +9,80 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#ifdef ESPHUB_APP
+// EspHub build: log lines go through ESP_LOGI("pocket-sensei", ...) instead of
+// the USB CDC port, so EspHub's logs_read captures them (the SDK hooks vprintf
+// while a logs_read is running). Complete lines are emitted as soon as the
+// newline arrives; a trailing partial line is flushed by flush().
+#include <esp_log.h>
+
+static const char* const kLogTag = "pocket-sensei";
+static char logLine[384];
+static size_t logLineLen = 0;
+static portMUX_TYPE logMux = portMUX_INITIALIZER_UNLOCKED;
+
+SerialOut Log;
+
+static void logPush(const char* data, size_t len) {
+  if (!data || len == 0) return;
+  for (size_t i = 0; i < len; i++) {
+    char c = data[i];
+    if (c == '\r') continue;
+    if (c == '\n') {
+      char line[sizeof(logLine)];
+      taskENTER_CRITICAL(&logMux);
+      logLine[logLineLen] = 0;
+      memcpy(line, logLine, logLineLen + 1);
+      logLineLen = 0;
+      taskEXIT_CRITICAL(&logMux);
+      ESP_LOGI(kLogTag, "%s", line);
+      continue;
+    }
+    taskENTER_CRITICAL(&logMux);
+    if (logLineLen < sizeof(logLine) - 1) logLine[logLineLen++] = c;
+    taskEXIT_CRITICAL(&logMux);
+  }
+}
+
+void serialOutBegin() {
+  logLineLen = 0;
+}
+
+void SerialOut::print(const char* s) {
+  if (s) logPush(s, strlen(s));
+}
+
+void SerialOut::println(const char* s) {
+  print(s);
+  logPush("\n", 1);
+}
+
+void SerialOut::println(const String& s) {
+  println(s.c_str());
+}
+
+void SerialOut::printf(const char* fmt, ...) {
+  char buf[384];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (n <= 0) return;
+  size_t len = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+  logPush(buf, len);
+}
+
+void SerialOut::flush() {
+  // Emit a trailing partial line so pre-reboot messages are never lost.
+  bool pending = false;
+  taskENTER_CRITICAL(&logMux);
+  pending = logLineLen > 0;
+  taskEXIT_CRITICAL(&logMux);
+  if (pending) logPush("\n", 1);
+}
+
+#else  // !ESPHUB_APP: original Arduino / PlatformIO USB CDC path
+
 static const size_t kTxBufSize = 4096;
 static uint8_t txBuf[kTxBufSize];
 static size_t txHead = 0, txTail = 0, txCount = 0;
@@ -99,3 +173,5 @@ void SerialOut::flush() {
   }
   delay(50);   // let the writer task hand its last chunk to the USB FIFO
 }
+
+#endif  // ESPHUB_APP

@@ -48,7 +48,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef ESPHUB_APP
+// EspHub build: WiFi credentials come from NVS at runtime (the Pocket Sensei
+// setup portal or the shared EspHub saved-network store), so no secrets.h is
+// compiled in and the OTA image never contains WiFi credentials.
+#include <eh_agent.h>
+#else
 #include "secrets.h"
+#endif
 #include "face.h"
 #include "net_worker.h"
 #include "serial_out.h"
@@ -98,7 +105,10 @@ const int BRIGHT_NORMAL = 180;
 const int BRIGHT_NIGHT  = 90;
 
 // Phase 2: web dashboard, mDNS and WiFi setup portal
-const char* const FW_VERSION = "0.2.0";
+#ifndef POCKET_SENSEI_VERSION
+#define POCKET_SENSEI_VERSION "0.2.0"   // EspHub build passes its version.txt value
+#endif
+const char* const FW_VERSION = POCKET_SENSEI_VERSION;
 const char* const MDNS_HOST = "pocket-sensei";              // http://pocket-sensei.local/
 const char* const PORTAL_SSID = "Pocket-Sensei-Setup";      // open setup AP
 const unsigned long WIFI_PORTAL_FALLBACK_MS = 60000;        // open setup AP after 60 s offline
@@ -1590,6 +1600,15 @@ void printStats() {
                 mood, bond, (unsigned long)touches, (unsigned long)lastSeenEpoch);
 }
 
+// Where the active station credentials came from, for logs and /api/status.
+static const char* credsSourceName() {
+#ifdef ESPHUB_APP
+  return usingStoredCreds ? "nvs" : "none";   // EspHub build: no secrets.h
+#else
+  return usingStoredCreds ? "nvs" : "secrets.h";
+#endif
+}
+
 void printInfo() {
   unsigned long now = millis();
   const char* scr = nightScreen ? "NIGHT" : (screenMode == SCREEN_INFO ? "INFO" : "FACE");
@@ -1618,7 +1637,7 @@ void printInfo() {
   Log.printf("info: web=%d mdns=%d portal=%d portalAuto=%d portalTrying=%d creds=%s heap=%lu loopMaxGap=%lu\n",
                 webServerStarted ? 1 : 0, mdnsStarted ? 1 : 0, portalActive ? 1 : 0,
                 portalAutoOpened ? 1 : 0, portalTrying ? 1 : 0,
-                usingStoredCreds ? "nvs" : "secrets.h",
+                credsSourceName(),
                 (unsigned long)ESP.getFreeHeap(), (unsigned long)loopMaxGapMs);
 }
 
@@ -1626,7 +1645,7 @@ void printWebInfo() {
   bool conn = WiFi.status() == WL_CONNECTED;
   Log.printf("web: server=%d mdns=%d creds=%s ssid=\"%s\"\n",
                 webServerStarted ? 1 : 0, mdnsStarted ? 1 : 0,
-                usingStoredCreds ? "nvs" : "secrets.h", staSsid);
+                credsSourceName(), staSsid);
   if (conn) {
     Log.printf("web: dashboard http://%s/  (http://%s.local/)\n",
                   WiFi.localIP().toString().c_str(), MDNS_HOST);
@@ -1769,6 +1788,16 @@ void processCommand(String line) {
     if (arg == "reset") {
       prefs.remove("wifi_ssid");
       prefs.remove("wifi_pass");
+#ifdef ESPHUB_APP
+      // Also forget the shared EspHub networks so the reset really clears WiFi
+      // (the setup portal or the Hub can add a network again afterwards).
+      eh_wifi_config_t nets[EH_WIFI_MAX];
+      int n = eh_wifi_list(nets, EH_WIFI_MAX);
+      for (int i = 0; i < n && i < EH_WIFI_MAX; i++) {
+        if (nets[i].ssid[0]) eh_wifi_remove(nets[i].ssid);
+      }
+      memset(nets, 0, sizeof(nets));
+#endif
       Log.println("WiFi credentials cleared from NVS; rebooting...");
       Log.flush();
       delay(100);
@@ -1822,10 +1851,37 @@ void loadWiFiCreds() {
     copyStr(staPass, sizeof(staPass), p.c_str());
     usingStoredCreds = true;
   } else {
+#ifdef ESPHUB_APP
+    // EspHub build: reuse the most recent network saved in the shared EspHub
+    // store (written by the Bootloader and by earlier portal joins), so the
+    // app starts online on the same WiFi the Bootloader used for OTA.
+    eh_wifi_config_t nets[EH_WIFI_MAX];
+    int n = eh_wifi_list(nets, EH_WIFI_MAX);
+    bool seeded = false;
+    for (int i = 0; i < n && i < EH_WIFI_MAX; i++) {
+      if (nets[i].ssid[0]) {
+        copyStr(staSsid, sizeof(staSsid), nets[i].ssid);
+        copyStr(staPass, sizeof(staPass), nets[i].password);
+        usingStoredCreds = true;
+        seeded = true;
+        break;
+      }
+    }
+    memset(nets, 0, sizeof(nets));   // the copies contain passwords
+    if (!seeded) {
+      staSsid[0] = 0;                // no saved network yet -> stay offline, setup portal fallback
+      staPass[0] = 0;
+    }
+#else
     copyStr(staSsid, sizeof(staSsid), WIFI_SSID);
     copyStr(staPass, sizeof(staPass), WIFI_PASS);
+#endif
   }
+#ifdef ESPHUB_APP
+  Log.printf("WiFi creds: %s (SSID \"%s\")\n", usingStoredCreds ? "NVS" : "none", staSsid);
+#else
   Log.printf("WiFi creds: %s (SSID \"%s\")\n", usingStoredCreds ? "NVS" : "secrets.h", staSsid);
+#endif
 }
 
 void saveWiFiCreds(const char* ssid, const char* pass) {
@@ -1834,11 +1890,20 @@ void saveWiFiCreds(const char* ssid, const char* pass) {
   copyStr(staSsid, sizeof(staSsid), ssid);
   copyStr(staPass, sizeof(staPass), pass);
   usingStoredCreds = true;
+#ifdef ESPHUB_APP
+  // Share a portal-joined network with the EspHub Bootloader so OTA keeps
+  // working on the new WiFi even before the SDK learns the link by itself.
+  eh_wifi_add(ssid, pass, false);
+#endif
 }
 
 void startWiFi() {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+#ifdef ESPHUB_APP
+  // App-managed WiFi: apply EspHub's transmit power ceiling after esp_wifi_start().
+  eh_wifi_apply_tx_power();
+#endif
   WiFi.setAutoReconnect(false);     // single explicit retry every 30 s (no retry spam)
   WiFi.setHostname(MDNS_HOST);
   WiFi.begin(staSsid, staPass);
@@ -1879,6 +1944,10 @@ void startPortal(const char* reason, bool autoOpened) {
   WiFi.persistent(false);
   unsigned long openAt = millis();
   WiFi.mode(WIFI_AP_STA);
+#ifdef ESPHUB_APP
+  // App-managed WiFi: re-apply EspHub's transmit power ceiling after the mode change.
+  eh_wifi_apply_tx_power();
+#endif
   WiFi.softAP(PORTAL_SSID);            // open AP on purpose: local setup only
   delay(20);
   IPAddress apIP = WiFi.softAPIP();

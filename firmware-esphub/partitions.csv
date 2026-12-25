@@ -1,0 +1,12 @@
+# EspHub partition layout (must match the EspHub Bootloader already on the board).
+# Decoded from the esp32c3-4mb bootloader partition table:
+#   nvs @ 0x9000 (24K), otadata @ 0xf000 (8K), phy_init @ 0x11000 (4K),
+#   launcher_a @ 0x20000 (960K), launcher_b @ 0x110000 (960K),
+#   app @ 0x200000 (2M) -- the only partition EspHub OTA writes for kind=app.
+# Name, Type, SubType, Offset, Size, Flags
+nvs,data,nvs,0x9000,24K,
+otadata,data,ota,0xf000,8K,
+phy_init,data,phy,0x11000,4K,
+launcher_a,app,ota_0,0x20000,960K,
+launcher_b,app,ota_1,0x110000,960K,
+app,app,ota_2,0x200000,2M,
