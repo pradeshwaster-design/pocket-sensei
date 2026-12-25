@@ -4,7 +4,10 @@ Pocket Sensei includes a Pomodoro cycle, a countdown timer and up to four daily 
 
 ## Using the device
 
-Start a timer from the dashboard or serial CLI. While the timer screen is visible, tap once to start, pause or resume. Double-tap to advance a Pomodoro phase and leave the next phase ready to start. Triple-tap to return to the face without stopping the timer. Hold to reset and return to the face.
+Start a timer from the dashboard, Pocket Tools or serial CLI. While the timer
+screen is visible, tap once to start, pause or resume. Double-tap to advance
+a Pomodoro phase. Triple-tap to return to the face without stopping the timer.
+Hold for one second to open tools. Reset the timer from Tools or the dashboard.
 
 When a phase ends, the OLED pulses for up to 60 seconds. Tap to dismiss it and start the next phase with another tap. Daily alarms require valid local time from NTP. Tap to dismiss an alarm or hold to snooze for five minutes. The current implementation provides visual alerts on the OLED and dashboard.
 

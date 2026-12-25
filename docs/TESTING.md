@@ -266,9 +266,8 @@ resumes: `Soothing released: euphoric after 10.5 s (lingers 7.5 s)`.
 1. Double tap, then press again within 380 ms of the second tap's release.
 2. Hold the third press. After 0.35 s the face shows a sleep countdown
    in tenths of a second and a progress bar.
-3. Release after the two-second tools prompt to open Pocket Tools. Keep
-   holding until 6.5 s to turn off the OLED instead. Release before two
-   seconds to cancel the hold.
+3. Hold until 6.5 s to turn off the OLED. Releasing early cancels the hold.
+   Open tools by double-tapping the clock or holding the timer screen for one second.
 4. Tap to wake. A quick third press still counts as a triple tap.
 
 A plain hold continues to soothe the face and never triggers the sleep combo.
@@ -789,7 +788,7 @@ info: live=none x0 lvl=0 sleepCand=0 sleepArmed=0 sootheLvl=0
 - [ ] Real-pad calm tapping: 4 cute → 6 love → 10 bliss → 15 euphoric while tapping
 - [ ] Real-pad fast tapping: 4 angry → 8 furious → 12 enraged → 16 livid while tapping
 - [ ] Real-pad hold: 0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric, lingers after release, never sleeps
-- [ ] Real-pad sleep combo: double tap + immediate third press; `sleepy` + `Sleep in N.Ns` countdown/progress bar at ~0.35 s; keep holding as it counts to 1s and the bar fills; 6.5 s → sleep; release after 2 s opens tools, earlier release cancels
+- [ ] Real-pad sleep combo: double tap + immediate third press; `sleepy` + `Sleep in N.Ns` countdown/progress bar at ~0.35 s; keep holding as it counts to 1s and the bar fills; 6.5 s → sleep; early release cancels
 - [ ] Wake tap: waking pose, tap consumed
 - [ ] Persistence: set mood/bond, reboot, `State loaded` matches
 - [ ] `reset` restores defaults

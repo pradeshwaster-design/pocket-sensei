@@ -250,6 +250,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     <button type="button" id="tabHome" aria-current="page">Home</button>
     <button type="button" id="tabTools">Tools</button>
     <button type="button" id="tabGallery">Gallery</button>
+    <button type="button" id="tabCamera">Camera</button>
     <button type="button" id="tabCompanion">Companion</button>
     <button type="button" id="tabSettings">Settings</button>
   </nav>
@@ -336,7 +337,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
     <section class="card col-12" data-view="home">
       <h2>Quick actions</h2>
-      <p class="hint">Open a tool here, or double-tap the device and hold the third touch for 2 seconds. Release to open the menu.</p>
+      <p class="hint">Open a tool here, or tap the face to show the clock and double-tap the clock to open tools.</p>
       <div class="quick-actions">
         <button type="button" id="quickTimer">Timer</button>
         <button type="button" id="quickGallery">Gallery</button>
@@ -350,7 +351,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       <div class="row between" style="margin-bottom:4px">
         <div>
           <h2>Focus timer &amp; alarms</h2>
-          <p class="hint" style="margin-bottom:0">Pomodoro cycles or a single countdown on the OLED. On the timer screen: tap = start/pause, double-tap = skip (Pomodoro), triple-tap = face, hold = reset. On a ring screen: tap = dismiss, hold = snooze (alarm) or reset. Settings and alarms are saved in NVS.</p>
+          <p class="hint" style="margin-bottom:0">On the timer screen, tap to start or pause, double-tap to skip a Pomodoro phase, triple-tap for the face, or hold for one second to open tools. On a ring screen, tap to dismiss or hold to snooze an alarm.</p>
         </div>
         <div class="chips" style="margin-top:0">
           <span class="chip">phase <b id="tmPhase">-</b></span>
@@ -490,7 +491,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
     <section class="card col-12" data-view="tools" id="deskCard">
       <h2>Pocket Tools</h2>
-      <p class="hint">Double-tap and hold the third touch for 2 seconds, then release to open tools. Tap to move, double-tap to select, and hold to go back.</p>
+      <p class="hint">Double-tap the clock or hold the timer screen for one second to open tools. Tap to move, double-tap to select, and hold to go back.</p>
       <div class="row">
         <button type="button" id="deskHome">Open tools</button>
         <button type="button" id="deskTimer">Timer menu</button>
@@ -541,6 +542,28 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
         </div>
       </div>
       <p class="form-note">Tap the reminder to dismiss it. Hold to snooze for 5 minutes.</p>
+    </section>
+
+    <section class="card col-12" data-view="camera">
+      <h2>Camera to OLED</h2>
+      <p class="hint">Stream a live monochrome preview from this browser to Pocket Sensei. Tap the device to stop.</p>
+      <div class="preview-frame"><canvas id="cameraPreview" width="128" height="64" aria-label="Monochrome camera preview"></canvas></div>
+      <div class="pref-form">
+        <label>Image mode
+          <select id="cameraMode"><option value="threshold">Threshold</option><option value="bayer">Ordered dots</option><option value="floyd">Error diffusion</option></select>
+        </label>
+        <label>Brightness cutoff <input id="cameraThreshold" type="range" min="20" max="235" value="128"></label>
+        <label>Frame rate
+          <select id="cameraFps"><option value="2">2 fps</option><option value="5" selected>5 fps</option><option value="8">8 fps</option></select>
+        </label>
+        <label><span><input id="cameraMirror" type="checkbox" checked> Mirror image</span></label>
+        <label><span><input id="cameraInvert" type="checkbox"> Invert black and white</span></label>
+        <div class="row">
+          <button type="button" id="cameraStart" class="primary">Start camera</button>
+          <button type="button" id="cameraStop">Stop camera</button>
+        </div>
+      </div>
+      <p class="form-note" id="cameraStatus" role="status">Camera off. Camera access requires HTTPS or localhost. See the camera setup guide for the local bridge.</p>
     </section>
 
     <section class="card col-12" data-view="companion">
@@ -725,9 +748,10 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   var lastAlarmUiKey = '';
   var activeView = 'home', galleryFavorites = false, galleryPage = 0;
   var galleryGeneration = 0, galleryCache = {}, prefsLoaded = false;
-  var viewNames = ['home', 'tools', 'gallery', 'companion', 'settings'];
+  var viewNames = ['home', 'tools', 'gallery', 'camera', 'companion', 'settings'];
   function switchView(view) {
     if (viewNames.indexOf(view) < 0) return;
+    if (activeView === 'camera' && view !== 'camera') stopCamera(true);
     activeView = view;
     document.querySelectorAll('[data-view]').forEach(function (el) {
       el.hidden = el.getAttribute('data-view') !== view;
@@ -869,6 +893,107 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   function post(path, body) {
     return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
   }
+  // Camera frames use the same 128x64, row-major, MSB-first format as photos.
+  function cameraPack(rgba, mode, cutoff, invert) {
+    var w = 128, h = 64, count = w * h, light = new Float32Array(count);
+    var bytes = new Uint8Array(count / 8);
+    var bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    for (var i = 0; i < count; i++)
+      light[i] = (rgba[i*4] * 77 + rgba[i*4+1] * 150 + rgba[i*4+2] * 29) / 256;
+    for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
+      var p = y*w+x, limit = cutoff;
+      if (mode === 'bayer') limit += (bayer[(y%4)*4+x%4] - 7.5) * 8;
+      var on = light[p] >= limit;
+      if (mode === 'floyd') {
+        var error = light[p] - (on ? 255 : 0);
+        if (x+1 < w) light[p+1] += error * 7/16;
+        if (y+1 < h) {
+          if (x > 0) light[p+w-1] += error * 3/16;
+          light[p+w] += error * 5/16;
+          if (x+1 < w) light[p+w+1] += error / 16;
+        }
+      }
+      if (on !== !!invert) bytes[p >> 3] |= 0x80 >> (p & 7);
+    }
+    return bytes;
+  }
+  function cameraHex(bytes) {
+    var hex = '';
+    for (var i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+    return hex;
+  }
+  var cameraState = { generation: 0, stream: null, session: 0, timer: null, video: null, hex: '' };
+  function stopCamera(notify, message) {
+    cameraState.generation++;
+    if (cameraState.timer !== null) clearTimeout(cameraState.timer);
+    cameraState.timer = null;
+    if (cameraState.stream) cameraState.stream.getTracks().forEach(function (t) { t.stop(); });
+    cameraState.stream = null;
+    var session = cameraState.session; cameraState.session = 0;
+    cameraState.video = null; cameraState.hex = '';
+    if (notify && session) post('/api/camera', { action: 'stop', session: session }).catch(function () {});
+    setText('cameraStatus', message || 'Camera off.');
+  }
+  function cameraPaint(bytes) {
+    var c = $('cameraPreview').getContext('2d'), img = c.createImageData(128, 64);
+    for (var i = 0; i < 8192; i++) {
+      var v = (bytes[i >> 3] & (0x80 >> (i & 7))) ? 255 : 0;
+      img.data[i*4] = img.data[i*4+1] = img.data[i*4+2] = v; img.data[i*4+3] = 255;
+    }
+    c.putImageData(img, 0, 0);
+  }
+  function cameraPump(generation, context) {
+    if (generation !== cameraState.generation || !cameraState.session) return;
+    var video = cameraState.video, vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) { cameraState.timer = setTimeout(function () { cameraPump(generation, context); }, 200); return; }
+    var sw = Math.min(vw, vh * 2), sh = sw / 2;
+    context.save();
+    if ($('cameraMirror').checked) { context.translate(128, 0); context.scale(-1, 1); }
+    context.drawImage(video, (vw-sw)/2, (vh-sh)/2, sw, sh, 0, 0, 128, 64);
+    context.restore();
+    var bytes = cameraPack(context.getImageData(0, 0, 128, 64).data, $('cameraMode').value,
+      Number($('cameraThreshold').value), $('cameraInvert').checked);
+    cameraState.hex = cameraHex(bytes); cameraPaint(bytes);
+    post('/api/camera', { action: 'frame', session: cameraState.session, data: cameraState.hex })
+      .then(function () {
+        if (generation !== cameraState.generation) return;
+        cameraState.timer = setTimeout(function () { cameraPump(generation, context); },
+          1000 / (Number($('cameraFps').value) || 5));
+      }).catch(function (e) {
+        if (generation === cameraState.generation) stopCamera(true, 'Stream stopped. ' + e.message);
+      });
+  }
+  async function startCamera() {
+    if (cameraState.stream || cameraState.session) return;
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setText('cameraStatus', 'Camera needs HTTPS or localhost. See the camera setup guide.'); return;
+    }
+    var generation = ++cameraState.generation;
+    setText('cameraStatus', 'Requesting camera access...');
+    try {
+      var stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+      if (generation !== cameraState.generation) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+      cameraState.stream = stream;
+      var video = document.createElement('video');
+      video.muted = true; video.playsInline = true; video.srcObject = stream;
+      cameraState.video = video;
+      await video.play();
+      if (generation !== cameraState.generation) return;
+      var result = await post('/api/camera', { action: 'start' });
+      if (generation !== cameraState.generation) {
+        post('/api/camera', { action: 'stop', session: result.session }).catch(function () {}); return;
+      }
+      cameraState.session = result.session;
+      var scratch = document.createElement('canvas'); scratch.width = 128; scratch.height = 64;
+      setText('cameraStatus', 'Streaming to the OLED. Tap the device or Stop camera to end.');
+      cameraPump(generation, scratch.getContext('2d', { willReadFrequently: true }));
+    } catch (e) {
+      if (generation === cameraState.generation) stopCamera(true, 'Camera could not start. ' + (e.message || e));
+    }
+  }
+  $('cameraStart').addEventListener('click', startCamera);
+  $('cameraStop').addEventListener('click', function () { stopCamera(true); });
+  if (window.addEventListener) window.addEventListener('pagehide', function () { stopCamera(true); });
   function act(fn, okMsg) {
     return fn().then(function (r) {
       var m = (typeof okMsg === 'function') ? okMsg(r) : (okMsg || r.message || 'Done');
@@ -1230,9 +1355,9 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     roundRectPath(c, 16, 84, 224, 16, 6); c.stroke();
     if (frac > 0) { c.fillStyle = ink; roundRectPath(c, 20, 88, 216 * frac, 8, 3); c.fill(); }
     c.fillStyle = dim; c.font = '9px ui-monospace, Consolas, monospace'; c.textAlign = 'center';
-    var hint = 'READY - Tap: start  Hold: reset';
-    if (tm.status === 'running') hint = 'Tap: pause  Hold: reset';
-    else if (tm.status === 'paused' && rem < total) hint = 'PAUSED - Tap: start  Hold: reset';
+    var hint = 'READY - Tap: start  Hold: menu';
+    if (tm.status === 'running') hint = 'Tap: pause  Hold: menu';
+    else if (tm.status === 'paused' && rem < total) hint = 'PAUSED - Tap: start  Hold: menu';
     c.fillText(hint, 128, 122);
     c.restore();
   }
@@ -1344,6 +1469,11 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     }
     if (d.oled.screen === 'canvas' || (d.oled.screen === 'desk' && d.desk && d.desk.page === 'art')) {
       drawCanvasPreview(c, d.canvas && d.canvas.data); return;
+    }
+    if (d.oled.screen === 'camera') {
+      if (cameraState.hex) drawCanvasPreview(c, cameraState.hex);
+      else { c.fillStyle = '#e6f6ff'; c.font = '14px monospace'; c.fillText('Camera streaming', 45, 65); }
+      return;
     }
     if (d.oled.screen === 'desk' && d.desk) { drawDeskPreview(c, d.desk); return; }
     if (d.oled.screen === 'reminder') {

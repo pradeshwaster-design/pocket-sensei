@@ -788,7 +788,7 @@ static void invertFrameBuffer() {
   for (uint16_t i = 0; i < sz; i++) buf[i] = (uint8_t)~buf[i];
 }
 
-static void drawTimerNormal(unsigned long now, const FocusSnapshot& s, const char* clockText) {
+static void drawTimerNormal(unsigned long now, const FocusSnapshot& s, const char* clockText, unsigned long menuHoldMs) {
   oled.clearBuffer();
 
   // top bar: phase/round on the left, wall clock on the right
@@ -827,15 +827,20 @@ static void drawTimerNormal(unsigned long now, const FocusSnapshot& s, const cha
   // bottom hint
   const char* hint;
   if (s.status == FOCUS_RUNNING) {
-    hint = "Tap: pause  Hold: reset";
+    hint = "Tap: pause  Hold: menu";
   } else if (s.status == FOCUS_PAUSED && s.remainingMs < s.totalMs) {
-    hint = "PAUSED - Tap: start  Hold: reset";
+    hint = "Paused  Hold: menu";
   } else {
-    hint = "READY - Tap: start  Hold: reset";
+    hint = "Ready  Hold: menu";
   }
   if ((now / 4000UL) % 2UL) hint = "2: skip  3: face";
   if (s.kind == FOCUS_KIND_TIMER && (now / 4000UL) % 2UL) hint = "3 taps: face";
-  centerStr(61, hint, u8g2_font_4x6_tf);
+  if (menuHoldMs > 0) {
+    oled.drawFrame(8, 53, 112, 5);
+    unsigned long fill = menuHoldMs >= 1000 ? 110 : menuHoldMs * 110 / 1000;
+    if (fill) oled.drawBox(9, 54, fill, 3);
+    centerStr(64, "Opening menu", u8g2_font_5x8_tf);
+  } else centerStr(61, hint, u8g2_font_4x6_tf);
   oled.sendBuffer();
 }
 
@@ -893,9 +898,9 @@ static void drawRingScreen(unsigned long now, const FocusSnapshot& s, const char
   oled.sendBuffer();
 }
 
-void focusRenderScreen(unsigned long now, const char* clockText) {
+void focusRenderScreen(unsigned long now, const char* clockText, unsigned long menuHoldMs) {
   FocusSnapshot s;
   focusSnapshot(now, s);
   if (s.alarmRinging || s.status == FOCUS_RINGING) drawRingScreen(now, s, clockText);
-  else drawTimerNormal(now, s, clockText);
+  else drawTimerNormal(now, s, clockText, menuHoldMs);
 }

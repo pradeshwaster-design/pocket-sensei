@@ -2,10 +2,12 @@
 
 ## Open and move around
 
-From the face, double-tap and immediately hold the third touch. Release after
-the two-second menu prompt to open tools. Keep holding for 6.5 seconds to put
-the device to sleep. The clock screen shows weather in its full-size bottom row.
-Normal face taps, petting, anger and soothing remain available.
+From the face, tap once to show the clock, then double-tap to open tools.
+The clock keeps its full-size weather row. On a timer screen, hold for one
+second to open tools. A progress bar appears while holding.
+
+For sleep, double-tap the face and immediately hold the third touch for 6.5
+seconds. Normal face taps, petting, anger and soothing remain available.
 
 The first menu visit opens a short touch guide. Double-tap or hold to close
 it. The guide can be opened again from Settings or the dashboard.

@@ -5,6 +5,9 @@
 See the [release history](CHANGELOG.md) for versions, verification and
 reconstructed release notes.
 
+**v0.10.0** adds browser camera streaming to the OLED and a one-second
+timer-screen hold for tools. See [Camera setup](docs/CAMERA.md) and [next feature ideas](docs/NEXT_FEATURES.md).
+
 **v0.7 navigation** adds an icon carousel, gallery favorites, slideshow,
 touch guidance and a tabbed dashboard. See [Pocket Tools](docs/POCKET_TOOLS.md)
 for the gesture guide and preferences.
@@ -28,7 +31,7 @@ A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, WiF
 - **Blink-hide transitions** — every expression swap happens behind a quick blink (eyes close, pose changes, eyes open)
 - **Animated boot splash** — ~1.5 s power-on screen with `POCKET SENSEI` + `Hello friend!`, twinkling corner stars, bouncing hearts, a bouncy blinking mini face, and a stage status line (`Loading state → Touch ready → Joining WiFi → Almost ready → Ready`) with animated dots and a smoothly filling progress bar
 - **Idle life** — automatic blinks (including double blinks), eye saccades, micro-bob, weighted mood-based expression picks and a circadian rhythm (sleepy nights, lively mornings, calm evenings)
-- **Live-escalating touch gestures** — single tap toggles face/info, double tap = love reaction, triple tap = next expression; fast tapping reacts live and escalates 4 angry → 8 furious → 12 enraged → 16 livid, calm petting escalates live 4 cute → 6 love → 10 bliss → 15 euphoric; holding soothes by duration (0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric); double tap + hold the third press 10 s = sleep (petting and hold soothing never trigger sleep)
+- **Live-escalating touch gestures** — single tap toggles face/info, double tap = love reaction, triple tap = next expression; fast tapping reacts live and escalates 4 angry → 8 furious → 12 enraged → 16 livid, calm petting escalates live 4 cute → 6 love → 10 bliss → 15 euphoric; holding soothes by duration (0.7 s cute → 2.5 s love → 5 s bliss → 8 s euphoric); double tap + hold the third press 6.5 s = sleep (petting and hold soothing never trigger sleep)
 - **Mood, bond and touch counter** — persisted in NVS with runtime decay (1 per 5 min) and offline decay (1 per hour away); shown on the info screen as `M<mood> B<bond>`
 - **Night mode** — after 20 s idle between 22:00 and 06:00 the OLED dims to a crescent moon + twinkling stars + floating Zzz + clock screen; a tap returns to the face
 - **Special-date overlays** — Santa hat on Dec 25, fireworks on Jan 1, `Fri-yay!` on Fridays, `Ugh, Mon` on Mondays
@@ -266,7 +269,7 @@ OLED. `sim <gesture>` exercises the touch logic without the pad:
 - calm live escalation: `pats`, `pet`, `bliss`, `euphoric`
 - anger escalation: `rapid`, `furious`, `enraged`, `livid`
 - hold soothing: `long` (0.9 s), `soothe` (10.5 s, proves hold never sleeps)
-- sleep combo: `sleep` (double tap + 10.2 s hold), `cancel` (released after 1.5 s)
+- sleep combo: `sleep` (double tap + 6.75 s hold), `cancel` (released after 1.5 s)
 - basics: `tap`, `double`, `triple`
 
 `touch` shows live IRQ, queue, live-level, sleep-arm and soothe diagnostics.

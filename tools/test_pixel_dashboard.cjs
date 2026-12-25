@@ -12,7 +12,7 @@ function dashboard() {
   const boot = match[1].indexOf('  // ---------- boot ----------');
   assert.ok(boot >= 0);
   const script = match[1].slice(0, boot) +
-    'globalThis.ui = { decodePixels, encodePixels, photoToHex, updatePixelSlots, updatePortalGuide, pixels: () => pixelData.slice() }; })();';
+    'globalThis.ui = { decodePixels, encodePixels, photoToHex, updatePixelSlots, updatePortalGuide, cameraPack, cameraHex, pixels: () => pixelData.slice() }; })();';
   const elements = new Map(), calls = [];
   let savedItem = null;
   const ctx = new Proxy({
@@ -34,7 +34,7 @@ function dashboard() {
   }
   const context = {
     document: { getElementById: element, querySelectorAll: selector =>
-      selector === '[data-view]' ? ['home','tools','gallery','companion','settings'].map(v => element('view-' + v)) : [],
+      selector === '[data-view]' ? ['home','tools','gallery','camera','companion','settings'].map(v => element('view-' + v)) : [],
       createElement: tag => element('created-' + elements.size + '-' + tag), activeElement: null },
     window: { confirm: () => true },
     fetch(url, options) {
@@ -56,6 +56,31 @@ function posted(calls) {
     .map(c => ({ url: c.url, body: JSON.parse(c.options.body) }));
 }
 function settle() { return new Promise(resolve => setImmediate(resolve)); }
+
+test('camera frames use packed row-major pixels and support inversion', () => {
+  const d = dashboard(), rgba = new Uint8ClampedArray(128 * 64 * 4);
+  rgba[0] = rgba[1] = rgba[2] = 255;
+  const last = (128 * 64 - 1) * 4;
+  rgba[last] = rgba[last+1] = rgba[last+2] = 255;
+  const hex = d.ui.cameraHex(d.ui.cameraPack(rgba, 'threshold', 128, false));
+  assert.equal(hex.length, 2048);
+  assert.equal(hex.slice(0, 2), '80');
+  assert.equal(hex.slice(-2), '01');
+  const inverted = d.ui.cameraHex(d.ui.cameraPack(rgba, 'threshold', 128, true));
+  assert.equal(inverted.slice(0, 2), '7f');
+  assert.equal(inverted.slice(-2), 'fe');
+});
+
+test('camera modes produce complete frames and camera tab opens', () => {
+  const d = dashboard(), rgba = new Uint8ClampedArray(128 * 64 * 4).fill(255);
+  for (const mode of ['threshold', 'bayer', 'floyd']) {
+    const hex = d.ui.cameraHex(d.ui.cameraPack(rgba, mode, 128, false));
+    assert.equal(hex, 'ff'.repeat(1024));
+  }
+  d.element('tabCamera').handlers.click();
+  assert.equal(d.element('view-camera').hidden, false);
+  assert.equal(d.element('tabCamera').attrs['aria-current'], 'page');
+});
 
 test('brightness and rock paper scissors send the selected values', async () => {
   const d = dashboard();

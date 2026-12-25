@@ -3,6 +3,19 @@
 The main branch preserves the original project commits followed by the
 numbered releases below. Each release is tagged for easy checkout.
 
+## v0.10.0 — Timer menu and camera display
+
+- Hold the timer screen for one second to open tools. A progress bar appears
+  while holding. Double-tap the clock screen to open tools from the face.
+- Removed the double-tap and two-second hold menu shortcut. The 6.5-second
+  sleep gesture remains available.
+- Added a Camera dashboard tab with live monochrome OLED streaming, three
+  image modes, mirror, invert and frame-rate controls. See [Camera](docs/CAMERA.md)
+  for the localhost bridge used by browsers on HTTP device dashboards.
+- Camera streaming is inspired by [QBIT](https://github.com/SeanChangX/QBIT).
+- Both firmware targets built, 22 dashboard tests and two local bridge tests
+  passed. Camera streaming and the timer hold still need a physical device check.
+
 ## v0.9.1 — Sleep timing and weather readability
 
 - Sleep now starts after a 6.5-second third-touch hold following a double tap.

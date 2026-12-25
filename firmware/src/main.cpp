@@ -1,5 +1,5 @@
 // =====================================================
-// Pocket Sensei - firmware 0.9.1
+// Pocket Sensei - firmware 0.10.0
 // ESP32-C3 desk companion
 //
 // Hardware:
@@ -68,6 +68,7 @@
 #include "pixel_canvas.h"
 #include "desk_ui.h"
 #include "reminders.h"
+#include "camera_stream.h"
 #include "net_worker.h"
 #include "serial_out.h"
 #include "web_ui.h"
@@ -117,7 +118,7 @@ const int BRIGHT_NIGHT  = 90;
 
 // Phase 2: web dashboard, mDNS and WiFi setup portal
 #ifndef POCKET_SENSEI_VERSION
-#define POCKET_SENSEI_VERSION "0.9.1"   // EspHub build passes its version.txt value
+#define POCKET_SENSEI_VERSION "0.10.0"   // EspHub build passes its version.txt value
 #endif
 const char* const FW_VERSION = POCKET_SENSEI_VERSION;
 const char* const MDNS_HOST = "pocket-sensei";              // http://pocket-sensei.local/
@@ -129,7 +130,7 @@ const uint8_t SCAN_LIST_MAX = 12;
 // =====================================
 // STATE
 // =====================================
-enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1, SCREEN_TIMER = 2, SCREEN_CANVAS = 3, SCREEN_DESK = 4, SCREEN_REMINDER = 5 };
+enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1, SCREEN_TIMER = 2, SCREEN_CANVAS = 3, SCREEN_DESK = 4, SCREEN_REMINDER = 5, SCREEN_CAMERA = 6 };
 
 ScreenMode screenMode = SCREEN_FACE;
 bool sleeping = false;
@@ -172,7 +173,7 @@ uint32_t liveEndAt = 0;
 bool sleepCandidate = false;   // third press is down inside the double-tap window
 bool sleepArmed = false;       // held past SLEEP_ARM_MS, showing SLEEPY + countdown
 int sleepArmLoggedSec = -1;    // last whole second announced during the armed hold
-const unsigned long DESK_HOLD_MS = 2000;
+const unsigned long TIMER_MENU_HOLD_MS = 1000;
 bool deskTapPending = false;
 int deskTapCount = 0;
 uint32_t deskTapAt = 0;
@@ -1115,6 +1116,7 @@ void triggerLongPress(uint32_t ts) {
   Log.println("Long press - soothing: cute (hold 2.5 s love, 5 s bliss, 8 s euphoric)");
 }
 
+void openDeskScreen(const char* page = "home");
 void handleResolvedTaps(int n) {
   if (n <= 0) return;   // never treat an empty sequence as a gesture
   unsigned long avgGap = (n > 1) ? (lastTapAt - firstTapAt) / (unsigned long)(n - 1) : 0;
@@ -1138,6 +1140,11 @@ void handleResolvedTaps(int n) {
     touches += 1;
     stateDirty = true;
   } else if (n == 2) {
+    if (screenMode == SCREEN_INFO) {
+      openDeskScreen();
+      setLastGesture("desk-menu");
+      return;
+    }
     // double tap: affection reaction
     setLastGesture("double");
     screenMode = SCREEN_FACE;
@@ -1192,7 +1199,7 @@ void applyDeskResult(DeskResult result) {
   lastActivity = millis();
   lastFrame = 0;
 }
-void openDeskScreen(const char* page = "home") {
+void openDeskScreen(const char* page) {
   if (sleeping) wakeUp();
   if (nightScreen || nightForced) exitNightScreen();
   focusClearInputState();
@@ -1245,6 +1252,7 @@ void onTouchPress(uint32_t ts) {
   }
 
   if (screenMode == SCREEN_REMINDER && !focusTouchContext()) return;
+  if (screenMode == SCREEN_CAMERA && !focusTouchContext()) return;
 
   if (screenMode == SCREEN_CANVAS && !focusTouchContext()) {
     screenMode = SCREEN_FACE;
@@ -1286,6 +1294,10 @@ void onTouchRelease(uint32_t ts) {
     lastActivity = ts; lastFrame = 0;
     return;
   }
+  if (screenMode == SCREEN_CAMERA && !focusTouchContext()) {
+    cameraClear(); screenMode = SCREEN_FACE; lastActivity = ts; lastFrame = 0;
+    return;
+  }
 
   if (screenMode == SCREEN_DESK && !focusTouchContext()) {
     if (duration >= LONG_PRESS_MS) {
@@ -1310,6 +1322,11 @@ void onTouchRelease(uint32_t ts) {
 
   // --- timer screen / ringing screens: tap, double-tap, hold ---
   if (focusTouchContext()) {
+    if (screenMode == SCREEN_TIMER && !focusAlarmRinging() && !focusRingActive() && duration >= LONG_PRESS_MS) {
+      focusTapPending = false; focusTapCount = 0;
+      if (duration >= TIMER_MENU_HOLD_MS) { openDeskScreen(); setLastGesture("desk-menu"); }
+      return;
+    }
     if (duration >= LONG_PRESS_MS) {
       focusTapPending = false;
       focusTapCount = 0;
@@ -1353,9 +1370,6 @@ void onTouchRelease(uint32_t ts) {
       setLastGesture("sleep");
       enterSleep("double-tap + hold 6.5s");
       Log.println("Sleep: double-tap + hold 6.5 s - forced sleep");
-    } else if (duration >= DESK_HOLD_MS) {
-      openDeskScreen();
-      setLastGesture("desk-menu");
     } else {
       holdUntil = 0;
       reactionUntil = 0;
@@ -1373,9 +1387,6 @@ void onTouchRelease(uint32_t ts) {
       setLastGesture("sleep");
       enterSleep("double-tap + hold 6.5s");
       Log.println("Sleep: double-tap + hold 6.5 s - forced sleep");
-    } else if (duration >= DESK_HOLD_MS) {
-      openDeskScreen();
-      setLastGesture("desk-menu");
     } else {
       holdUntil = 0;
       reactionUntil = 0;
@@ -1435,10 +1446,18 @@ void serviceTouchHolds(unsigned long now) {
   if (!touchDown || gestureConsumed || sleeping) return;
   if (screenMode == SCREEN_DESK && !focusTouchContext()) return;
   if (screenMode == SCREEN_REMINDER && !focusTouchContext()) return;
+  if (screenMode == SCREEN_CAMERA && !focusTouchContext()) return;
   unsigned long held = now - touchDownAt;
 
-  // timer / ring screens: holding for LONG_PRESS_MS resets (or snoozes an alarm)
+  // A timer hold opens tools. Ring holds retain their existing actions.
   if (focusTouchContext()) {
+    if (screenMode == SCREEN_TIMER && !focusAlarmRinging() && !focusRingActive()) {
+      if (held >= TIMER_MENU_HOLD_MS) {
+        openDeskScreen();
+        setLastGesture("desk-menu");
+      }
+      return;
+    }
     if (held >= LONG_PRESS_MS && !focusHoldFired) {
       focusHoldFired = true;
       focusTapPending = false;
@@ -1985,6 +2004,7 @@ static const char* timerScreenName() {
   if (nightScreen) return "NIGHT";
   if (screenMode == SCREEN_TIMER || focusRingActive()) return "TIMER";
   if (screenMode == SCREEN_REMINDER) return "REMINDER";
+  if (screenMode == SCREEN_CAMERA) return "CAMERA";
   if (screenMode == SCREEN_DESK) return "TOOLS";
   if (screenMode == SCREEN_CANVAS) return "CANVAS";
   return screenMode == SCREEN_INFO ? "INFO" : "FACE";
@@ -2984,6 +3004,7 @@ void buildStatusJson(JsonDocument& doc) {
   if (focusAlarmRinging()) screenName = "alarm";
   else if (nightScreen) screenName = "night";
   else if (screenMode == SCREEN_REMINDER && !focusRingActive()) screenName = "reminder";
+  else if (screenMode == SCREEN_CAMERA && !focusRingActive()) screenName = "camera";
   else if (screenMode == SCREEN_TIMER || focusRingActive()) screenName = "timer";
   else if (screenMode == SCREEN_DESK) screenName = "desk";
   else if (screenMode == SCREEN_CANVAS) screenName = "canvas";
@@ -3090,6 +3111,7 @@ void buildStatusJson(JsonDocument& doc) {
   desk["rps"] = deskRpsValue();
   desk["rpsPlayer"] = deskRpsPlayer(); desk["rpsOutcome"] = deskRpsOutcome();
   fillRemindersJson(doc["reminders"].to<JsonObject>());
+  doc["camera"]["active"] = cameraActive();
 
   JsonObject d = doc["diag"].to<JsonObject>();
   d["freeHeap"] = ESP.getFreeHeap();
@@ -3603,6 +3625,39 @@ void handleApiCanvasPost() {
 }
 
 // ----- touch tools -----
+void handleApiCameraPost() {
+  JsonDocument doc;
+  if (!parseJsonBody(doc)) { sendJsonError(400, "Expected a JSON object"); return; }
+  JsonObject obj = doc.as<JsonObject>();
+  String action = reqStr(obj, "action");
+  if (action == "start") {
+    if (focusAlarmRinging() || focusRingActive()) { sendJsonError(409, "Dismiss the ring first"); return; }
+    uint32_t session = cameraStart(millis());
+    if (!session) { sendJsonError(409, "Camera is already streaming"); return; }
+    if (sleeping) wakeUp();
+    if (nightScreen || nightForced) exitNightScreen();
+    focusClearInputState();
+    if (touchDown) gestureConsumed = true;
+    endLiveMode(false);
+    screenMode = SCREEN_CAMERA; lastActivity = millis(); lastFrame = 0;
+    JsonDocument out; out["ok"] = true; out["session"] = session;
+    sendJsonDoc(out); return;
+  }
+  bool ok = false; long session = reqLong(obj, "session", 0, &ok);
+  if (!ok || session <= 0) { sendJsonError(400, "A camera session is required"); return; }
+  if (action == "frame") {
+    String data = reqStr(obj, "data");
+    if (screenMode != SCREEN_CAMERA || !cameraFrame(session, data.c_str(), data.length(), millis())) {
+      sendJsonError(409, "Camera session ended or frame is invalid"); return;
+    }
+    lastActivity = millis(); lastFrame = 0;
+  } else if (action == "stop") {
+    if (!cameraStop(session)) { sendJsonError(409, "Camera session ended"); return; }
+    if (screenMode == SCREEN_CAMERA) screenMode = SCREEN_FACE;
+    lastActivity = millis(); lastFrame = 0;
+  } else { sendJsonError(400, "Unknown camera action"); return; }
+  JsonDocument out; out["ok"] = true; sendJsonDoc(out);
+}
 void handleApiRemindersGet() {
   JsonDocument out; out["ok"] = true;
   fillRemindersJson(out["reminders"].to<JsonObject>());
@@ -4163,6 +4218,7 @@ void setupWebServer() {
   webServer.on("/api/desk", HTTP_POST, handleApiDeskPost);
   webServer.on("/api/reminders", HTTP_GET, handleApiRemindersGet);
   webServer.on("/api/reminders", HTTP_POST, handleApiRemindersPost);
+  webServer.on("/api/camera", HTTP_POST, handleApiCameraPost);
   webServer.on("/api/alarms", HTTP_GET, handleApiAlarmsGet);
   webServer.on("/api/alarms", HTTP_POST, handleApiAlarmsPost);
   webServer.on("/api/alarms/delete", HTTP_POST, handleApiAlarmDelete);
@@ -4284,18 +4340,6 @@ void setup() {
 // =====================================
 // MAIN LOOP
 // =====================================
-void drawDeskEntryHint(unsigned long now) {
-  oled.clearBuffer();
-  oled.setFont(u8g2_font_5x8_tf);
-  oled.drawStr(3, 10, "POCKET TOOLS");
-  oled.drawStr(3, 27, "Release to open menu");
-  oled.drawStr(3, 40, "Hold 6.5s for sleep");
-  int width = (int)min(120UL, (now - touchDownAt) * 120UL / HOLD_SLEEP_MS);
-  oled.drawFrame(3, 49, 122, 10);
-  oled.drawBox(4, 50, width, 8);
-  oled.sendBuffer();
-}
-
 void loop() {
   unsigned long now = millis();
   if (loopLastAt != 0) {
@@ -4330,6 +4374,11 @@ void loop() {
 
   // focus/timer countdown, phase ring, snooze and daily alarms
   serviceFocus(now);
+  if (cameraActive() && (screenMode != SCREEN_CAMERA || focusAlarmRinging() || focusRingActive() || cameraExpired(now))) {
+    cameraClear();
+    if (screenMode == SCREEN_CAMERA) screenMode = SCREEN_FACE;
+    lastActivity = now; lastFrame = 0;
+  }
   if (screenMode == SCREEN_REMINDER && !touchDown && now - reminderShownAt >= 30000UL) {
     activeReminder = -1; screenMode = SCREEN_FACE; lastActivity = now; lastFrame = 0;
   }
@@ -4394,22 +4443,23 @@ void loop() {
     bool timerView = (screenMode == SCREEN_TIMER);
     unsigned long interval = (alarmRing || focusRing) ? FRAME_MS_TIMER
                             : (nightScreen ? FRAME_MS_NIGHT
+                            : (screenMode == SCREEN_CAMERA ? 100
                             : (screenMode == SCREEN_DESK ? (!strcmp(deskPage(), "art") ? 250 : 90)
                             : (screenMode == SCREEN_CANVAS ? 1000
                             : (timerView ? FRAME_MS_TIMER
-                            : (screenMode == SCREEN_INFO ? FRAME_MS_INFO : FRAME_MS_FACE)))));
+                            : (screenMode == SCREEN_INFO ? FRAME_MS_INFO : FRAME_MS_FACE))))));
     if (now - lastFrame >= interval) {
       lastFrame = now;
       if (alarmRing || focusRing) {
         focusRenderScreen(now, clockStr.c_str());
-      } else if (sleepArmed && touchDown && now - touchDownAt >= DESK_HOLD_MS) {
-        drawDeskEntryHint(now);
       } else if (nightScreen) {
         int ox = (int)lroundf(1.2f * sinf((float)now / 19000.0f));
         int oy = (int)lroundf(0.8f * sinf((float)now / 27000.0f + 0.7f));
         renderNight(now, clockStr.c_str(), ox, oy);
       } else if (timerView) {
-        focusRenderScreen(now, clockStr.c_str());
+        focusRenderScreen(now, clockStr.c_str(), touchDown && !gestureConsumed ? now - touchDownAt : 0);
+      } else if (screenMode == SCREEN_CAMERA) {
+        cameraRender();
       } else if (screenMode == SCREEN_REMINDER) {
         reminderRender(activeReminder);
       } else if (screenMode == SCREEN_DESK) {

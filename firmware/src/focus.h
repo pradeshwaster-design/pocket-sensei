@@ -123,4 +123,4 @@ bool focusAlarmTest(int id, unsigned long now);
 
 // ----- OLED drawing -----
 // Draws the alarm ring if one is active, otherwise the timer/focus screen.
-void focusRenderScreen(unsigned long now, const char* clockText);
+void focusRenderScreen(unsigned long now, const char* clockText, unsigned long menuHoldMs = 0);
