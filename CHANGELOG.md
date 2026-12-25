@@ -1,0 +1,62 @@
+# Release history
+
+The main branch preserves the original project commits followed by the
+numbered releases below. Each release is tagged for easy checkout.
+
+## v0.6.0 — Pocket Tools and photos
+
+- Added touch navigation for timers, saved images, coin flips and dice.
+- Added dashboard controls for the same tools and photo conversion.
+- Expanded canvas addressing to 128 logical slots. Actual storage capacity
+  depends on free NVS space, especially for full-screen photos.
+- Kept existing face gestures and the ten-second sleep hold.
+- Built both firmware targets, ran dashboard tests and installed the EspHub
+  build. The device reported 0.6.0 online with 128 logical slots. Physical
+  touch navigation and photo persistence still need a hands-on check.
+
+See [Pocket Tools](docs/POCKET_TOOLS.md) and
+[Pixel Canvas](docs/PIXEL_CANVAS.md).
+
+## v0.5.0 — Pixel Canvas
+
+- Added a 16×16 drawing editor, six saved device slots and dashboard controls
+  to load, show and delete drawings.
+- This release snapshot was reconstructed from the available shared source
+  because the original working changes had not been committed. Its commit
+  date reflects reconstruction and publication.
+
+See [Pixel Canvas](docs/PIXEL_CANVAS.md).
+
+## v0.4.0 — Focus timer and alarms
+
+- Added Pomodoro and countdown timers, daily or weekly alarms, OLED controls,
+  dashboard controls and serial commands.
+- This release snapshot was reconstructed from the available shared source
+  because the original working changes had not been committed. Its commit
+  date reflects reconstruction and publication.
+
+See [Focus timer and alarms](docs/FOCUS.md).
+
+## v0.3.0 — EspHub
+
+- Added the ESP-IDF EspHub build and Wi-Fi OTA workflow. The original release
+  is preserved in commit `ada4d38`.
+
+## Earlier development
+
+The original commits retain the step-by-step history.
+
+| Commit | Milestone |
+|---|---|
+| `ad8bb21` | Initial firmware, hardware models, documentation and tools |
+| `34623c0`, `be3acf5` | OLED sleep verification and roadmap |
+| `20ad97a` | Face engine, expressions, gestures, mood and weather |
+| `a15f862`, `f8fdfe0` | Touch counting and sleep gesture fixes |
+| `5aa14eb`, `51f3ef2` | Live touch reactions and sleep countdown |
+| `1de62d4` | Animated boot splash |
+| `35a3f1c` | Dashboard, REST API, Wi-Fi setup and background work |
+
+## Ongoing updates
+
+Small fixes and documentation changes are committed and pushed to the main
+branch as they are completed. Numbered releases receive a tag when ready.

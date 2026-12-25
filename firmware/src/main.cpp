@@ -66,6 +66,7 @@
 #include "face.h"
 #include "focus.h"
 #include "pixel_canvas.h"
+#include "desk_ui.h"
 #include "net_worker.h"
 #include "serial_out.h"
 #include "web_ui.h"
@@ -128,7 +129,7 @@ const uint8_t SCAN_LIST_MAX = 12;
 // =====================================
 // STATE
 // =====================================
-enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1, SCREEN_TIMER = 2, SCREEN_CANVAS = 3 };
+enum ScreenMode : uint8_t { SCREEN_FACE = 0, SCREEN_INFO = 1, SCREEN_TIMER = 2, SCREEN_CANVAS = 3, SCREEN_DESK = 4 };
 
 ScreenMode screenMode = SCREEN_FACE;
 bool sleeping = false;
@@ -169,6 +170,11 @@ uint32_t liveEndAt = 0;
 bool sleepCandidate = false;   // third press is down inside the double-tap window
 bool sleepArmed = false;       // held past SLEEP_ARM_MS, showing SLEEPY + countdown
 int sleepArmLoggedSec = -1;    // last whole second announced during the armed hold
+const unsigned long DESK_HOLD_MS = 2000;
+bool deskTapPending = false;
+int deskTapCount = 0;
+uint32_t deskTapAt = 0;
+
 // hold-duration soothing level (1 cute .. 4 euphoric), kept for the linger log
 int holdSoothingLevel = 0;
 
@@ -1168,7 +1174,37 @@ void flushPendingTaps() {
   handleResolvedTaps(n);   // pass the count explicitly (old bug read 0 here)
 }
 
+void applyDeskResult(DeskResult result) {
+  deskTapPending = false;
+  deskTapCount = 0;
+  if (result == DESK_EXIT) screenMode = SCREEN_FACE;
+  if (result == DESK_SHOW_TIMER) focusShowTimerScreen(millis());
+  lastActivity = millis();
+  lastFrame = 0;
+}
+void openDeskScreen(const char* page = "home") {
+  if (sleeping) wakeUp();
+  if (nightScreen || nightForced) exitNightScreen();
+  focusClearInputState();
+  if (touchDown) gestureConsumed = true;
+  endLiveMode(false);
+  sleepCandidate = false; sleepArmed = false;
+  deskTapPending = false; deskTapCount = 0;
+  deskOpen(page);
+  screenMode = SCREEN_DESK;
+  lastActivity = millis(); lastFrame = 0;
+}
+void flushDeskTap() {
+  if (!deskTapPending) return;
+  int count = deskTapCount;
+  deskTapPending = false; deskTapCount = 0;
+  if (screenMode != SCREEN_DESK || focusAlarmRinging() || focusRingActive()) return;
+  if (count == 1) { deskNext(); lastFrame = 0; }
+  else if (count == 2) applyDeskResult(deskSelect());
+}
+
 void onTouchPress(uint32_t ts) {
+  if (deskTapPending && (int32_t)(ts - deskTapAt) > 0) flushDeskTap();
   // a previous tap sequence that timed out before this press resolves first
   if (!focusTouchContext() && tapPending && !touchDown && (int32_t)(ts - tapResolveAt) > 0)
     flushPendingTaps();
@@ -1206,6 +1242,7 @@ void onTouchPress(uint32_t ts) {
     return;
   }
 
+  if (screenMode == SCREEN_DESK && !focusTouchContext()) return;
 
   // Timer screen / ringing screens use their own tap state machine.
   if (focusTouchContext()) {
@@ -1229,6 +1266,21 @@ void onTouchRelease(uint32_t ts) {
   if (gestureConsumed) {
     gestureConsumed = false;
     return;                      // consumed by wake / night exit
+  }
+
+  if (screenMode == SCREEN_DESK && !focusTouchContext()) {
+    if (duration >= LONG_PRESS_MS) {
+      deskTapPending = false; deskTapCount = 0;
+      applyDeskResult(deskBack());
+    } else {
+      if (deskTapPending && (int32_t)(ts - deskTapAt) > 0) flushDeskTap();
+      if (screenMode != SCREEN_DESK) return;
+      deskTapPending = true;
+      ++deskTapCount;
+      deskTapAt = ts + TAP_GAP_MS;
+      if (deskTapCount >= 2) flushDeskTap();
+    }
+    return;
   }
 
   // long press already handled on the timer / ring screen: swallow the release
@@ -1282,6 +1334,9 @@ void onTouchRelease(uint32_t ts) {
       setLastGesture("sleep");
       enterSleep("double-tap + hold 10s");
       Log.println("Sleep: double-tap + hold 10 s - forced sleep");
+    } else if (duration >= DESK_HOLD_MS) {
+      openDeskScreen();
+      setLastGesture("desk-menu");
     } else {
       holdUntil = 0;
       reactionUntil = 0;
@@ -1299,6 +1354,9 @@ void onTouchRelease(uint32_t ts) {
       setLastGesture("sleep");
       enterSleep("double-tap + hold 10s");
       Log.println("Sleep: double-tap + hold 10 s - forced sleep");
+    } else if (duration >= DESK_HOLD_MS) {
+      openDeskScreen();
+      setLastGesture("desk-menu");
     } else {
       holdUntil = 0;
       reactionUntil = 0;
@@ -1356,6 +1414,7 @@ void onTouchRelease(uint32_t ts) {
 
 void serviceTouchHolds(unsigned long now) {
   if (!touchDown || gestureConsumed || sleeping) return;
+  if (screenMode == SCREEN_DESK && !focusTouchContext()) return;
   unsigned long held = now - touchDownAt;
 
   // timer / ring screens: holding for LONG_PRESS_MS resets (or snoozes an alarm)
@@ -1439,6 +1498,7 @@ void handleTouch() {
 
   unsigned long now = millis();
   serviceTouchHolds(now);
+  if (deskTapPending && !touchDown && (int32_t)(now - deskTapAt) >= 0) flushDeskTap();
 
   // end live tap escalation after a pause
   if (liveMode != LIVE_NONE && !touchDown && (int32_t)(now - liveEndAt) >= 0) {
@@ -1648,6 +1708,7 @@ void serviceFocus(unsigned long now) {
   bool ring = focusRingActive();
 
   if ((alarm && !prevAlarm) || (ring && !prevRing)) {
+    deskTapPending = false; deskTapCount = 0;
     focusWakeForUi(now);
     // A focus ring shows the timer screen; an alarm ring overlays whatever
     // screen was underneath (face / info / timer) and reveals it again later.
@@ -1903,6 +1964,7 @@ static const char* timerScreenName() {
   if (focusAlarmRinging()) return "ALARM";
   if (nightScreen) return "NIGHT";
   if (screenMode == SCREEN_TIMER || focusRingActive()) return "TIMER";
+  if (screenMode == SCREEN_DESK) return "TOOLS";
   if (screenMode == SCREEN_CANVAS) return "CANVAS";
   return screenMode == SCREEN_INFO ? "INFO" : "FACE";
 }
@@ -2891,6 +2953,7 @@ void buildStatusJson(JsonDocument& doc) {
   if (focusAlarmRinging()) screenName = "alarm";
   else if (nightScreen) screenName = "night";
   else if (screenMode == SCREEN_TIMER || focusRingActive()) screenName = "timer";
+  else if (screenMode == SCREEN_DESK) screenName = "desk";
   else if (screenMode == SCREEN_CANVAS) screenName = "canvas";
   else screenName = (screenMode == SCREEN_INFO) ? "info" : "face";
   o["screen"] = screenName;
@@ -2968,13 +3031,25 @@ void buildStatusJson(JsonDocument& doc) {
   fillTimerJson(tm, t);
 
   JsonObject cv = doc["canvas"].to<JsonObject>();
-  cv["visible"] = (screenMode == SCREEN_CANVAS) && !focusAlarmRinging() && !focusRingActive();
+  bool deskArt = screenMode == SCREEN_DESK && strcmp(deskPage(), "art") == 0;
+  cv["visible"] = (screenMode == SCREEN_CANVAS || deskArt) && !focusAlarmRinging() && !focusRingActive();
   cv["source"] = canvasSource();
-  if (screenMode == SCREEN_CANVAS) {
-    char hex[CANVAS_BYTES * 2 + 1];
-    canvasEncode(canvasPixels(), hex);
+  if (screenMode == SCREEN_CANVAS || deskArt) {
+    char hex[CANVAS_PHOTO_BYTES * 2 + 1];
+    canvasEncodeImage(canvasPixels(), canvasImageBytes(), hex);
     cv["data"] = String(hex);
   }
+  JsonObject desk = doc["desk"].to<JsonObject>();
+  desk["visible"] = screenMode == SCREEN_DESK && !focusAlarmRinging() && !focusRingActive();
+  desk["page"] = deskPage();
+  desk["index"] = deskIndex();
+  desk["count"] = deskCount();
+  desk["item"] = String(deskItem(deskIndex()));
+  desk["sides"] = deskSides();
+  desk["value"] = deskValue();
+  desk["minutes"] = deskMinutes();
+  desk["canvasId"] = deskCanvasId();
+
   JsonObject d = doc["diag"].to<JsonObject>();
   d["freeHeap"] = ESP.getFreeHeap();
   d["minFreeHeap"] = ESP.getMinFreeHeap();
@@ -3358,12 +3433,14 @@ void handleApiWifiConnect() {
 
 // ----- pixel canvas -----
 void fillCanvasJson(JsonObject out) {
-  char hex[CANVAS_BYTES * 2 + 1];
-  canvasEncode(canvasPixels(), hex);
+  char hex[CANVAS_PHOTO_BYTES * 2 + 1];
+  canvasEncodeImage(canvasPixels(), canvasImageBytes(), hex);
   out["data"] = String(hex);
   out["source"] = canvasSource();
-  out["visible"] = (screenMode == SCREEN_CANVAS) && !focusAlarmRinging() && !focusRingActive();
+  out["visible"] = (screenMode == SCREEN_CANVAS ||
+    (screenMode == SCREEN_DESK && !strcmp(deskPage(), "art"))) && !focusAlarmRinging() && !focusRingActive();
   out["capacity"] = CANVAS_SLOTS;
+  out["freeEntries"] = canvasFreeEntries();
   JsonArray arr = out["slots"].to<JsonArray>();
   for (int id = 1; id <= CANVAS_SLOTS; ++id) {
     const CanvasArt* art = canvasSlot(id);
@@ -3371,7 +3448,7 @@ void fillCanvasJson(JsonObject out) {
     JsonObject item = arr.add<JsonObject>();
     item["id"] = id;
     item["name"] = String(art->name);
-    item["type"] = "pixel";
+    item["type"] = art->photo ? "photo" : "pixel";
   }
 }
 
@@ -3391,11 +3468,11 @@ void handleApiCanvasGet() {
   if (webServer.hasArg("id")) {
     int id = webServer.arg("id").toInt();
     const CanvasArt* art = canvasSlot(id);
-    char hex[CANVAS_BYTES * 2 + 1];
+    char hex[CANVAS_PHOTO_BYTES * 2 + 1];
     if (!art || !canvasReadHex(id, hex, sizeof(hex))) { sendJsonError(404, "Canvas slot not found"); return; }
     JsonObject item = out["item"].to<JsonObject>();
     item["id"] = id; item["name"] = String(art->name);
-    item["type"] = "pixel"; item["data"] = String(hex);
+    item["type"] = art->photo ? "photo" : "pixel"; item["data"] = String(hex);
     sendJsonDoc(out);
     return;
   }
@@ -3420,7 +3497,7 @@ void handleApiCanvasPost() {
     if (action == "preview") {
       String data = reqStr(obj, "data");
       if (!canvasPreview(data.c_str())) {
-        sendJsonError(400, "data must contain 64 hexadecimal characters");
+        sendJsonError(400, "data must contain 64 or 2048 hexadecimal characters");
         return;
       }
     } else if (reqHas(obj, "id")) {
@@ -3433,7 +3510,7 @@ void handleApiCanvasPost() {
     }
     showCanvasScreen();
   } else if (action == "hide") {
-    if (screenMode == SCREEN_CANVAS) {
+    if (screenMode == SCREEN_CANVAS || (screenMode == SCREEN_DESK && !strcmp(deskPage(), "art"))) {
       screenMode = SCREEN_FACE;
       lastActivity = millis();
       lastFrame = 0;
@@ -3442,7 +3519,7 @@ void handleApiCanvasPost() {
     bool ok = false;
     long id = reqLong(obj, "id", 0, &ok);
     if (!ok || id < 1 || id > CANVAS_SLOTS) {
-      sendJsonError(400, "id must be an integer 1-6");
+      sendJsonError(400, "id must be an integer 1-128");
       return;
     }
     if (action == "delete") {
@@ -3452,7 +3529,7 @@ void handleApiCanvasPost() {
       String name = reqStr(obj, "name");
       String data = reqStr(obj, "data");
       name.trim();
-      bool validData = data.length() == CANVAS_BYTES * 2 || data.length() == CANVAS_BYTES * 2;
+      bool validData = data.length() == CANVAS_BYTES * 2 || data.length() == CANVAS_PHOTO_BYTES * 2;
       for (unsigned int i = 0; validData && i < data.length(); ++i)
         if (!isHexadecimalDigit(data[i])) validData = false;
       if (!name.length() || name.length() > CANVAS_NAME_MAX || !validData) {
@@ -3478,6 +3555,52 @@ void handleApiCanvasPost() {
   out["ok"] = true;
   out["action"] = action;
   fillCanvasJson(out["canvas"].to<JsonObject>());
+  sendJsonDoc(out);
+}
+
+// ----- touch tools -----
+void fillDeskJson(JsonObject out) {
+  out["visible"] = screenMode == SCREEN_DESK && !focusAlarmRinging() && !focusRingActive();
+  out["page"] = deskPage();
+  out["index"] = deskIndex(); out["count"] = deskCount();
+  out["item"] = String(deskItem(deskIndex()));
+  out["sides"] = deskSides(); out["value"] = deskValue();
+  out["minutes"] = deskMinutes(); out["canvasId"] = deskCanvasId();
+}
+void handleApiDeskGet() {
+  JsonDocument out; out["ok"] = true;
+  fillDeskJson(out["desk"].to<JsonObject>());
+  sendJsonDoc(out);
+}
+void handleApiDeskPost() {
+  JsonDocument doc;
+  if (!parseJsonBody(doc)) { sendJsonError(400, "Expected a JSON object"); return; }
+  JsonObject obj = doc.as<JsonObject>();
+  String action = reqStr(obj, "action");
+  if (focusAlarmRinging() || focusRingActive()) { sendJsonError(409, "Dismiss the ring first"); return; }
+  if (action == "open") {
+    String page = reqStr(obj, "page", "home");
+    if (page != "home" && page != "timer" && page != "canvas" && page != "coin" && page != "dice") {
+      sendJsonError(400, "Unknown tools page"); return;
+    }
+    if (page == "dice" && reqHas(obj, "sides")) {
+      bool ok = false; long sides = reqLong(obj, "sides", 0, &ok);
+      if (!ok || !deskSetSides(sides)) { sendJsonError(400, "Unsupported dice size"); return; }
+    }
+    openDeskScreen(page.c_str());
+  } else {
+    if (screenMode != SCREEN_DESK) { sendJsonError(409, "Open tools first"); return; }
+    deskTapPending = false; deskTapCount = 0;
+    if (action == "next") deskNext();
+    else if (action == "select") applyDeskResult(deskSelect());
+    else if (action == "back") applyDeskResult(deskBack());
+    else if (action == "close") applyDeskResult(DESK_EXIT);
+    else if (action == "roll" && (!strcmp(deskPage(), "coin") || !strcmp(deskPage(), "dice"))) deskRoll();
+    else { sendJsonError(400, "Unknown tools action"); return; }
+    lastActivity = millis(); lastFrame = 0;
+  }
+  JsonDocument out; out["ok"] = true;
+  fillDeskJson(out["desk"].to<JsonObject>());
   sendJsonDoc(out);
 }
 
@@ -3912,6 +4035,8 @@ void setupWebServer() {
   webServer.on("/api/timer", HTTP_POST, handleApiTimerPost);
   webServer.on("/api/canvas", HTTP_GET, handleApiCanvasGet);
   webServer.on("/api/canvas", HTTP_POST, handleApiCanvasPost);
+  webServer.on("/api/desk", HTTP_GET, handleApiDeskGet);
+  webServer.on("/api/desk", HTTP_POST, handleApiDeskPost);
   webServer.on("/api/alarms", HTTP_GET, handleApiAlarmsGet);
   webServer.on("/api/alarms", HTTP_POST, handleApiAlarmsPost);
   webServer.on("/api/alarms/delete", HTTP_POST, handleApiAlarmDelete);
@@ -4031,6 +4156,18 @@ void setup() {
 // =====================================
 // MAIN LOOP
 // =====================================
+void drawDeskEntryHint(unsigned long now) {
+  oled.clearBuffer();
+  oled.setFont(u8g2_font_5x8_tf);
+  oled.drawStr(3, 10, "POCKET TOOLS");
+  oled.drawStr(3, 27, "Release to open menu");
+  oled.drawStr(3, 40, "Hold 10s for sleep");
+  int width = (int)min(120UL, (now - touchDownAt) * 120UL / HOLD_SLEEP_MS);
+  oled.drawFrame(3, 49, 122, 10);
+  oled.drawBox(4, 50, width, 8);
+  oled.sendBuffer();
+}
+
 void loop() {
   unsigned long now = millis();
   if (loopLastAt != 0) {
@@ -4108,19 +4245,24 @@ void loop() {
     bool timerView = (screenMode == SCREEN_TIMER);
     unsigned long interval = (alarmRing || focusRing) ? FRAME_MS_TIMER
                             : (nightScreen ? FRAME_MS_NIGHT
+                            : (screenMode == SCREEN_DESK ? (!strcmp(deskPage(), "art") ? 1000 : 90)
                             : (screenMode == SCREEN_CANVAS ? 1000
                             : (timerView ? FRAME_MS_TIMER
-                            : (screenMode == SCREEN_INFO ? FRAME_MS_INFO : FRAME_MS_FACE))));
+                            : (screenMode == SCREEN_INFO ? FRAME_MS_INFO : FRAME_MS_FACE)))));
     if (now - lastFrame >= interval) {
       lastFrame = now;
       if (alarmRing || focusRing) {
         focusRenderScreen(now, clockStr.c_str());
+      } else if (sleepArmed && touchDown && now - touchDownAt >= DESK_HOLD_MS) {
+        drawDeskEntryHint(now);
       } else if (nightScreen) {
         int ox = (int)lroundf(1.2f * sinf((float)now / 19000.0f));
         int oy = (int)lroundf(0.8f * sinf((float)now / 27000.0f + 0.7f));
         renderNight(now, clockStr.c_str(), ox, oy);
       } else if (timerView) {
         focusRenderScreen(now, clockStr.c_str());
+      } else if (screenMode == SCREEN_DESK) {
+        deskRender(now);
       } else if (screenMode == SCREEN_CANVAS) {
         canvasRender();
       } else if (screenMode == SCREEN_INFO) {

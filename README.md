@@ -2,6 +2,9 @@
 
 > *A little wisdom for your desk.*
 
+See the [release history](CHANGELOG.md) for versions, verification and
+reconstructed release notes.
+
 A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, WiFi-powered clock and weather, and a built-in web dashboard, housed in a 3D-printed body.
 
 ## Features
@@ -22,16 +25,15 @@ A tiny ESP32-C3 desk companion with an expressive OLED face, touch controls, WiF
 - **Info screen** — WiFi status, NTP clock (UTC+5:30), date, live weather and mood/bond badge
 - **Display polish** — 400 kHz I2C, 25 fps face rendering, anti-burn-in screen drift
 - **Serial test CLI** — exercise expressions, events, night mode, weather icons, mood/bond and more over USB (type `help`)
+- **Focus tools** — Pomodoro cycles, a countdown timer and up to four daily or weekly alarms, with OLED, dashboard and serial controls. See [docs/FOCUS.md](docs/FOCUS.md).
+- **Pixel Canvas** — Draw 16×16 art or convert 128×64 monochrome photos, save them in up to 128 logical slots and browse them on the OLED. Actual capacity depends on free device storage. See [docs/PIXEL_CANVAS.md](docs/PIXEL_CANVAS.md).
+- **Pocket Tools** — Open the touch menu for timers, saved images, coin flips and dice. Dashboard controls are also available. See [docs/POCKET_TOOLS.md](docs/POCKET_TOOLS.md).
 - **Power saving** — OLED sleeps after 2 minutes of inactivity and wakes on touch with a stretch; the waking tap does not toggle screens
 - **Web dashboard** — open `http://pocket-sensei.local/` (mDNS) or the board's IP: live OLED preview, status tiles, all 37 expressions + Next/Auto, mood/bond sliders, night/sleep/wake/event/weather/reset controls, a 15-gesture touch simulator and a WiFi setup card. Self-contained page (no CDN, no external fonts), ASCII-only, works offline on your LAN
 - **REST API** — JSON endpoints for state, expressions, mood/bond, gestures, events, night/sleep, weather refresh, WiFi scan and the setup portal; see [docs/WEB_API.md](docs/WEB_API.md)
 - **WiFi setup portal** — open AP `Pocket-Sensei-Setup` at `http://192.168.4.1/` with captive DNS; scan networks and join from a phone. Credentials are saved to NVS only after a successful join and override `secrets.h`; the portal opens automatically after 60 s offline and closes itself once WiFi returns. `wifi reset` on serial forgets saved credentials
 - **Background network worker + non-blocking I/O** — HTTPS weather fetches and WiFi scans run in their own FreeRTOS task, logs go through a ring buffer + writer task, and the loop tracks its worst gap (`loopMaxGap`), so the face, touch handling and web server never stall on TLS, scans or a closed serial console
 - **3D-printed enclosure** — body, feet, hands and touch-sensor holder STLs included
-
-## Release features
-
-Focus timer and daily alarms. See [docs/FOCUS.md](docs/FOCUS.md). Pixel Canvas stores six drawings. See [docs/PIXEL_CANVAS.md](docs/PIXEL_CANVAS.md).
 
 ## Hardware
 
@@ -300,7 +302,10 @@ heap              # free heap, worker stack, loopMaxGap
 - [x] Phase 2 verification (hardware): dashboard + mDNS + 50 KB page serve; REST API suite (status, expressions, next/auto, mood/bond, sim, weather, night/sleep/wake, event, reset, 404/favicon, malformed JSON); async weather (202, 409 while busy, ~1.6-2.9 s fetch, loop responsive) and async scan (202, 409, sorted/deduped results); portal open/close via web + CLI with STA kept up and AP visible as `Pocket-Sensei-Setup`; wrong-password 15 s timeout (portal stays open, saved creds unchanged, STA + mDNS recover); correct credentials saved to NVS + portal auto-close; `wifi reset` reboot into `secrets.h`; CLI regression; closed-console stress (loop gap +1 ms over 40 log-producing requests after the serial writer task fix)
 - [ ] Phase 2 hardware checks that need a second WiFi client on the setup AP: AP-side captive redirect / 202 / live countdown, and the 60 s offline auto-fallback + auto-close on reconnect (see [docs/TESTING.md](docs/TESTING.md) section 15)
 - [x] **EspHub port** — `firmware-esphub/` ESP-IDF 5.5 project reuses the shared Pocket Sensei sources (`ESPHUB_APP=1`) with `eh_agent` SDK v9.6.3 and Arduino-as-component; app-managed Wi-Fi shares credentials with the EspHub Bootloader; logs captured by EspHub `logs_read`; wireless OTA pipeline verified (proof app + full app, see [docs/ESPHUB.md](docs/ESPHUB.md) and [docs/TESTING.md](docs/TESTING.md) section 18)
-- [ ] Phase 2 remaining features: OTA update, Pomodoro/timer/alarms, to-do list, quotes/wisdom, expanded weather + AQI, pixel canvas, dice/8-ball/RPS, notification endpoint (see [docs/ROADMAP.md](docs/ROADMAP.md))
+- [x] **Focus timer and alarms** — implementation, dashboard tests and 0.4.0 device verification.
+- [x] **Pixel Canvas** — 0.5.0 flashed and checked on the device. Expanded photo and slot support is in 0.6.0.
+- [x] **Pocket Tools** — touch menus, coin flip, dice and timer controls implemented for 0.6.0. Physical verification remains pending.
+- [ ] Phase 2 remaining features: to-do list, quotes/wisdom, expanded weather + AQI, dice/8-ball/RPS, notification endpoint (see [docs/ROADMAP.md](docs/ROADMAP.md))
 - [ ] Phase 1 visual + physical touch check on the OLED (use [docs/TESTING.md](docs/TESTING.md))
 - [ ] Add project photos and wiring diagram
 

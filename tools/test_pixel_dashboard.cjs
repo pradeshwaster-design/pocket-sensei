@@ -12,7 +12,7 @@ function dashboard() {
   const boot = match[1].indexOf('  // ---------- boot ----------');
   assert.ok(boot >= 0);
   const script = match[1].slice(0, boot) +
-    'globalThis.ui = { decodePixels, encodePixels, updatePixelSlots, pixels: () => pixelData.slice() }; })();';
+    'globalThis.ui = { decodePixels, encodePixels, photoToHex, updatePixelSlots, pixels: () => pixelData.slice() }; })();';
   const elements = new Map(), calls = [];
   let savedItem = null;
   const ctx = new Proxy({
@@ -118,3 +118,39 @@ test('saved slots can be loaded and deleted', async () => {
   assert.deepEqual(posted(d.calls), [{ url: '/api/canvas', body: { action: 'delete', id: 3 } }]);
 });
 
+test('photo conversion uses 128 by 64 packed monochrome pixels', () => {
+  const d = dashboard(), rgba = new Uint8ClampedArray(128 * 64 * 4);
+  assert.equal(d.ui.photoToHex(rgba, 128, false), '0'.repeat(2048));
+  rgba[0] = rgba[1] = rgba[2] = 255;
+  assert.equal(d.ui.photoToHex(rgba, 128, false), '80' + '0'.repeat(2046));
+  assert.equal(d.ui.photoToHex(rgba, 128, true).length, 2048);
+});
+
+test('a saved photo can be loaded and saved to another slot', async () => {
+  const d = dashboard(), data = '80' + '0'.repeat(2046);
+  d.ui.updatePixelSlots({ capacity: 128, slots: [{ id: 2, name: 'Photo', type: 'photo' }] });
+  d.setItem({ id: 2, name: 'Photo', type: 'photo', data });
+  d.element('pixelSlot').value = '2';
+  d.element('pixelLoad').handlers.click();
+  await settle();
+  d.element('pixelSlot').value = '128';
+  d.element('photoSave').handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [
+    { url: '/api/canvas', body: { action: 'save', id: 128, name: 'Photo', data } }
+  ]);
+});
+
+test('tools dashboard opens games and sends navigation actions', async () => {
+  const d = dashboard();
+  d.element('deskSides').value = '20';
+  d.element('deskDice').handlers.click();
+  d.element('deskNext').handlers.click();
+  d.element('deskBack').handlers.click();
+  await settle();
+  assert.deepEqual(posted(d.calls), [
+    { url: '/api/desk', body: { action: 'open', page: 'dice', sides: 20 } },
+    { url: '/api/desk', body: { action: 'next' } },
+    { url: '/api/desk', body: { action: 'back' } }
+  ]);
+});

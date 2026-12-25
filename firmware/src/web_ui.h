@@ -162,6 +162,7 @@ select:focus, input[type="text"]:focus, input[type="password"]:focus, input[type
 .pixel-editor:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pixel-fields { display: flex; flex-direction: column; gap: 10px; }
 .pixel-fields label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+.photo-preview { width: 100%; max-width: 340px; aspect-ratio: 2; background: #101925; image-rendering: pixelated; border: 1px solid #42617c; }
 @media (max-width: 650px) { .pixel-layout { grid-template-columns: 1fr; } }
 .day-row { display: flex; flex-wrap: wrap; gap: 5px 8px; align-items: center; }
 .day-row label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #c7dcee; padding: 3px 7px; border-radius: 999px; border: 1px solid #22384f; background: #0d1828; cursor: pointer; }
@@ -394,7 +395,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
 
     <section class="card col-12" id="pixelCard">
       <h2>Pixel Canvas</h2>
-      <p class="hint">Draw 16x16 monochrome art for the OLED. Saved slots live on the device.</p>
+      <p class="hint">Draw 16x16 art or convert a photo to the 128x64 monochrome OLED. Saved slots live on the device.</p>
       <div class="pixel-layout">
         <div>
           <canvas id="pixelEditor" class="pixel-editor" width="320" height="320" tabindex="0" aria-label="16 by 16 pixel editor. Use arrow keys to move and space to paint."></canvas>
@@ -406,6 +407,16 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
             <button type="button" id="pixelInvert">Invert</button>
           </div>
           <p class="form-note">Draw with a mouse or touch. With the editor focused, use arrow keys and space to paint.</p>
+          <h3>Photo</h3>
+          <label>Choose an image <input id="photoFile" type="file" accept="image/*"></label>
+          <label>Brightness threshold <input id="photoThreshold" type="range" min="0" max="255" value="128"></label>
+          <label><input id="photoDither" type="checkbox" checked> Dither photo</label>
+          <canvas id="photoPreview" class="photo-preview" width="128" height="64" aria-label="Monochrome photo preview"></canvas>
+          <div class="row">
+            <button type="button" id="photoSave">Save photo to slot</button>
+            <button type="button" id="photoShow">Show photo on OLED</button>
+          </div>
+          <p class="form-note" id="photoStatus">Choose a photo to convert. The original stays in your browser.</p>
         </div>
         <div class="pixel-fields">
           <label>Saved slot <select id="pixelSlot" aria-label="Saved canvas slot"></select></label>
@@ -423,6 +434,30 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
           <p class="form-note" id="pixelStatus">Loading saved drawings...</p>
         </div>
       </div>
+    </section>
+
+    <section class="card col-12" id="deskCard">
+      <h2>Pocket Tools</h2>
+      <p class="hint">On the device, double-tap, then hold for two seconds and release to open tools. Tap to move, double-tap to select, and hold to go back.</p>
+      <div class="row">
+        <button type="button" id="deskHome">Open tools</button>
+        <button type="button" id="deskTimer">Timer menu</button>
+        <button type="button" id="deskCanvas">Saved canvas menu</button>
+        <button type="button" id="deskCoin">Flip coin</button>
+        <label>Dice <select id="deskSides">
+          <option value="4">D4</option><option value="6" selected>D6</option><option value="8">D8</option>
+          <option value="10">D10</option><option value="12">D12</option><option value="20">D20</option><option value="100">D100</option>
+        </select></label>
+        <button type="button" id="deskDice">Roll dice</button>
+      </div>
+      <div class="row">
+        <button type="button" id="deskNext">Next</button>
+        <button type="button" id="deskSelect">Select</button>
+        <button type="button" id="deskBack">Back</button>
+        <button type="button" id="deskRoll">Roll again</button>
+        <button type="button" id="deskClose">Return to face</button>
+      </div>
+      <p class="form-note" id="deskStatus">Tools closed.</p>
     </section>
 
     <section class="card col-12">
@@ -1019,6 +1054,14 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     return hex;
   }
   function drawCanvasPreview(c, hex) {
+    if (typeof hex === 'string' && /^[0-9a-f]{2048}$/i.test(hex)) {
+      c.fillStyle = '#e6f6ff';
+      for (var py = 0; py < 64; py++) for (var px = 0; px < 128; px++) {
+        var byte = parseInt(hex.substr(py * 32 + Math.floor(px / 8) * 2, 2), 16);
+        if (byte & (128 >> (px % 8))) c.fillRect(px * 2, py * 2, 2, 2);
+      }
+      return;
+    }
     var pixels = decodePixels(hex);
     if (!pixels) return;
     c.fillStyle = '#e6f6ff';
@@ -1026,6 +1069,24 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       for (var x = 0; x < 16; x++)
         if (pixels[y * 16 + x]) c.fillRect(64 + x * 8, y * 8, 8, 8);
   }
+  function drawDeskPreview(c, desk) {
+    c.fillStyle = '#e6f6ff'; c.font = '12px monospace';
+    c.fillText('POCKET TOOLS / ' + desk.page.toUpperCase(), 5, 16);
+    c.fillRect(0, 21, 256, 1);
+    if (desk.page === 'coin' || desk.page === 'dice') {
+      c.font = 'bold 28px monospace';
+      var result = desk.page === 'coin' ? (desk.value === 1 ? 'HEADS' : 'TAILS') : 'D' + desk.sides + '  ' + desk.value;
+      c.fillText(result, 28, 72);
+    } else if (desk.page === 'custom') {
+      c.font = 'bold 28px monospace'; c.fillText(desk.minutes + ' min', 45, 72);
+    } else {
+      c.fillRect(0, 32, 256, 23); c.fillStyle = '#04070d';
+      c.fillText(desk.item || 'No saved drawings', 8, 48);
+    }
+    c.fillStyle = '#e6f6ff'; c.font = '11px monospace';
+    c.fillText('Tap: next  2x: select  Hold: back', 4, 122);
+  }
+
   function drawOled(d) {
     var c = octx;
     c.setTransform(1, 0, 0, 1, 0, 0);
@@ -1040,9 +1101,10 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
       if (d.timer && d.timer.focusRinging) { drawRingPreview(c, d); return; }
       drawTimerPreview(c, d); return;
     }
-    if (d.oled.screen === 'canvas') {
+    if (d.oled.screen === 'canvas' || (d.oled.screen === 'desk' && d.desk && d.desk.page === 'art')) {
       drawCanvasPreview(c, d.canvas && d.canvas.data); return;
     }
+    if (d.oled.screen === 'desk' && d.desk) { drawDeskPreview(c, d.desk); return; }
     if (d.oled.screen === 'night') { drawNight(c, d); return; }
     if (d.oled.screen === 'info') { drawInfo(c, d); return; }
     drawFacePreview(c, d, d.oled.target || d.oled.pose);
@@ -1096,6 +1158,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   function applyStatus(d) {
     d.__recvAt = Date.now();
     statusData = d;
+    updateDeskCard(d.desk);
     setText('fwBadge', 'v' + d.fw);
     var wifiPill = $('wifiPill');
     if (d.wifi.connected) {
@@ -1209,7 +1272,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   var pixelDragging = false;
   var pixelLast = null;
   var pixelSlots = [];
-  var pixelCapacity = 6;
+  var pixelCapacity = 128, photoData = null, photoImage = null;
   var pixelEditor = $('pixelEditor');
   var pixelContext = pixelEditor.getContext('2d');
 
@@ -1301,7 +1364,7 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   });
   function updatePixelSlots(canvas) {
     pixelSlots = canvas.slots || [];
-    pixelCapacity = canvas.capacity || 6;
+    pixelCapacity = canvas.capacity || 128;
     var select = $('pixelSlot'), selected = Number(select.value) || 0;
     select.textContent = '';
     for (var id = 1; id <= pixelCapacity; id++) {
@@ -1332,14 +1395,19 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
     api('/api/canvas?id=' + art.id).then(function (r) {
       var item = r.item;
       $('pixelName').value = item.name;
+      if (item.type === 'photo') {
+        photoImage = null; photoData = item.data; drawPhotoPreview();
+        setText('photoStatus', 'Loaded saved photo.');
+      } else {
         var decoded = decodePixels(item.data);
         if (!decoded) throw new Error('Invalid saved drawing');
         rememberPixels(); pixelData = decoded; drawPixelEditor();
+      }
     }).catch(function (e) { showToast(e.message, 'err'); });
   });
   function saveCanvas(data) {
     var id = Number($('pixelSlot').value), name = $('pixelName').value.trim();
-    if (!data) { showToast('Enter valid drawing data', 'err'); return; }
+    if (!data) { showToast('Choose a photo first', 'err'); return; }
     if (!/^[\x20-\x7e]{1,16}$/.test(name) || id < 1 || id > pixelCapacity || !id) {
       showToast('Enter a name of 1-16 printable ASCII characters and choose a slot', 'err'); return;
     }
@@ -1359,6 +1427,83 @@ footer { margin-top: 18px; color: #6b849c; font-size: 12px; text-align: center; 
   });
   $('pixelShow').addEventListener('click', function () { pixelAction({ action: 'preview', data: encodePixels(pixelData) }); });
   $('pixelHide').addEventListener('click', function () { pixelAction({ action: 'hide' }); });
+
+  // Convert a centered crop to the exact 128x64, one-bit OLED format.
+  function photoToHex(rgba, threshold, dither) {
+    var w = 128, h = 64, gray = new Float32Array(w * h), bytes = new Uint8Array(1024);
+    for (var i = 0; i < gray.length; i++)
+      gray[i] = 0.2126 * rgba[4*i] + 0.7152 * rgba[4*i+1] + 0.0722 * rgba[4*i+2];
+    for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
+      var p = y*w+x, old = gray[p], on = old >= threshold ? 255 : 0;
+      if (on) bytes[y*16 + (x >> 3)] |= 128 >> (x & 7);
+      if (dither) {
+        var e = old - on;
+        if (x+1 < w) gray[p+1] += e*7/16;
+        if (y+1 < h) {
+          if (x) gray[p+w-1] += e*3/16;
+          gray[p+w] += e*5/16;
+          if (x+1 < w) gray[p+w+1] += e/16;
+        }
+      }
+    }
+    return Array.from(bytes, function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+  function drawPhotoPreview() {
+    var c = $('photoPreview').getContext('2d'), img = c.createImageData(128, 64);
+    for (var i = 0; i < 8192; i++) {
+      var byte = photoData ? parseInt(photoData.substr((i >> 3)*2, 2), 16) : 0;
+      var v = byte & (128 >> (i & 7)) ? 255 : 0;
+      img.data[4*i] = img.data[4*i+1] = img.data[4*i+2] = v; img.data[4*i+3] = 255;
+    }
+    c.putImageData(img, 0, 0);
+  }
+  function convertPhoto() {
+    if (!photoImage) return;
+    var tmp = document.createElement('canvas'); tmp.width = 128; tmp.height = 64;
+    var c = tmp.getContext('2d'), scale = Math.max(128/photoImage.width, 64/photoImage.height);
+    var w = photoImage.width*scale, h = photoImage.height*scale;
+    c.fillStyle = '#000'; c.fillRect(0, 0, 128, 64);
+    c.drawImage(photoImage, (128-w)/2, (64-h)/2, w, h);
+    photoData = photoToHex(c.getImageData(0, 0, 128, 64).data,
+      Number($('photoThreshold').value), $('photoDither').checked);
+    drawPhotoPreview(); setText('photoStatus', 'Photo ready. Choose a slot and name to save.');
+  }
+  $('photoFile').addEventListener('change', function (e) {
+    var file = e.target.files && e.target.files[0]; if (!file) return;
+    var url = URL.createObjectURL(file), image = new Image();
+    image.onload = function () { URL.revokeObjectURL(url); photoImage = image; convertPhoto(); };
+    image.onerror = function () { URL.revokeObjectURL(url); showToast('Could not open image', 'err'); };
+    image.src = url;
+  });
+  $('photoThreshold').addEventListener('input', convertPhoto);
+  $('photoDither').addEventListener('change', convertPhoto);
+  $('photoSave').addEventListener('click', function () { saveCanvas(photoData); });
+  $('photoShow').addEventListener('click', function () {
+    if (photoData) pixelAction({ action: 'preview', data: photoData });
+    else showToast('Choose a photo first', 'err');
+  });
+  function updateDeskCard(d) {
+    if (!d) return;
+    var info = d.visible ? d.page + (d.item ? ' - ' + d.item : '') : 'Tools closed';
+    if (d.visible && d.page === 'coin') info += d.value === 1 ? ' - Heads' : ' - Tails';
+    if (d.visible && d.page === 'dice') info += ' - D' + d.sides + ': ' + d.value;
+    if (d.visible && d.page === 'custom') info += ' - ' + d.minutes + ' min';
+    setText('deskStatus', info);
+  }
+  function deskAction(body) {
+    return act(function () { return post('/api/desk', body); }, 'Tools updated')
+      .then(function (r) { if (r) updateDeskCard(r.desk); });
+  }
+  $('deskHome').addEventListener('click', function () { deskAction({ action: 'open', page: 'home' }); });
+  $('deskTimer').addEventListener('click', function () { deskAction({ action: 'open', page: 'timer' }); });
+  $('deskCanvas').addEventListener('click', function () { deskAction({ action: 'open', page: 'canvas' }); });
+  $('deskCoin').addEventListener('click', function () { deskAction({ action: 'open', page: 'coin' }); });
+  $('deskDice').addEventListener('click', function () {
+    deskAction({ action: 'open', page: 'dice', sides: Number($('deskSides').value) });
+  });
+  ['Next', 'Select', 'Back', 'Roll', 'Close'].forEach(function (action) {
+    $('desk' + action).addEventListener('click', function () { deskAction({ action: action.toLowerCase() }); });
+  });
 
   // ---------- focus timer card ----------
   function updateTimerCard() {

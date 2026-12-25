@@ -138,20 +138,16 @@ mood/bond/circadian persistence in NVS; night mode; special-date & weather react
 
 **Remaining for Phase 2:**
 
-- [ ] OTA firmware update
-- [ ] Pomodoro / timer / alarms
+- [x] OTA firmware update through EspHub
+- [x] Pomodoro / timer / alarms implemented and verified on the 0.4.0 device (see [FOCUS.md](FOCUS.md))
+- [x] Pixel canvas 0.5.0 verified on device. Photo import and expanded slots implemented for 0.6.0 (see [PIXEL_CANVAS.md](PIXEL_CANVAS.md))
+- [x] Touch tools, coin flip and dice implemented for 0.6.0, with physical verification pending (see [POCKET_TOOLS.md](POCKET_TOOLS.md))
 - [ ] To-do list
 - [ ] Quotes / wisdom
 - [ ] Expanded weather + AQI
-- [ ] Pixel canvas
-- [ ] Dice / 8-ball / rock-paper-scissors
+- [ ] 8-ball / rock-paper-scissors
 - [ ] Notification endpoint
 
 ### Phase 3 — Cheap add-ons
 Passive buzzer first, then MPU6050, then LED mood light / extra touch pads / LDR;
 optional battery, mic, servos/wheels later.
-
-## Completed releases
-
-- 0.4.0 Focus timer and alarms.
-- 0.5.0 Pixel Canvas drawing slots.
